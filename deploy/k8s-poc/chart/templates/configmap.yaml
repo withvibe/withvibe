@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "withvibe-poc.fullname" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "withvibe-poc.labels" . | nindent 4 }}
+data:
+  POSTGRES_USER: {{ .Values.config.postgresUser | quote }}
+  POSTGRES_DB: {{ .Values.config.postgresDb | quote }}
+  WEB_PUBLIC_URL: {{ .Values.config.webPublicUrl | quote }}
+  API_PUBLIC_URL: {{ .Values.config.apiPublicUrl | quote }}
+  PUBLIC_HOST: {{ .Values.config.publicHost | quote }}
+  LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  DEMO_MODE: {{ .Values.config.demoMode | quote }}
+  DEMO_TEMPLATE_REPOS: {{ .Values.config.demoTemplateRepos | quote }}
+  REPO_BASE_DIR: {{ .Values.config.repoBaseDir | quote }}
+  NODE_ENV: {{ .Values.config.nodeEnv | quote }}
+  # In-pod dind sidecar — api connects via TCP instead of host socket
+  DOCKER_HOST: "tcp://localhost:2375"
+  # API reaches web and postgres over localhost (same Pod)
+  API_BASE_URL: "http://localhost:4000"

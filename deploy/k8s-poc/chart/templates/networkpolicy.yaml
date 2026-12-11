@@ -1,0 +1,39 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "withvibe-poc.fullname" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "withvibe-poc.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "withvibe-poc.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow traffic to web (3000) and api (4000) from anywhere in the cluster
+    - ports:
+        - port: 3000
+          protocol: TCP
+        - port: 4000
+          protocol: TCP
+  egress:
+    # Allow DNS resolution
+    - to: []
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # Allow all outbound HTTPS (Anthropic API, GitHub, npm, etc.)
+    - to: []
+      ports:
+        - port: 443
+          protocol: TCP
+    # Allow outbound HTTP (package registries, webhooks)
+    - to: []
+      ports:
+        - port: 80
+          protocol: TCP

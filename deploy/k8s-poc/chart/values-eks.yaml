@@ -1,0 +1,14 @@
+# values-eks.yaml — EKS-specific overrides
+# Usage: helm install withvibe-poc ./chart -f ./chart/values.yaml -f ./chart/values-eks.yaml
+
+image:
+  registry: ""  # Set to your ECR registry, e.g. 123456789.dkr.ecr.us-east-1.amazonaws.com
+
+storage:
+  storageClassName: gp3
+  size: 50Gi
+
+config:
+  webPublicUrl: "https://withvibe.example.com"
+  apiPublicUrl: "https://withvibe.example.com/api"
+  publicHost: "withvibe.example.com"

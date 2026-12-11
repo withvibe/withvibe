@@ -1,0 +1,6 @@
+apiVersion: v2
+name: withvibe-poc
+description: Single-Pod sidecar POC for withvibe — runs web, api, postgres, and dind in one Pod
+version: 0.1.0
+appVersion: "latest"
+type: application

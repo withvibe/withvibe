@@ -1,0 +1,78 @@
+# -- Global image settings
+image:
+  registry: ""  # e.g. "123456789.dkr.ecr.us-east-1.amazonaws.com" for ECR
+  pullPolicy: Always
+
+# -- Per-container images (registry prefix is prepended automatically)
+api:
+  image: withvibe/api
+  tag: latest
+
+web:
+  image: withvibe/web
+  tag: latest
+
+postgres:
+  image: postgres
+  tag: "17-alpine"
+
+dind:
+  image: docker
+  tag: "27-dind"
+
+# -- Namespace
+namespace: withvibe-demo
+
+# -- Replica count (single-pod POC — keep at 1)
+replicaCount: 1
+
+# -- Storage
+storage:
+  # Minikube: "standard", EKS: "gp3" or "gp2"
+  storageClassName: standard
+  size: 20Gi
+
+# -- External database toggle
+# Set externalDatabaseUrl to use an external DB instead of the in-pod postgres.
+# When set, the postgres container is skipped.
+externalDatabaseUrl: ""
+
+# -- Secrets (override via --set or a values-secret.yaml, NEVER commit real values)
+secrets:
+  postgresPassword: "CHANGEME-generate-with-openssl-rand-hex-24"
+  internalJwtSecret: "CHANGEME-generate-with-openssl-rand-hex-32"
+  anthropicApiKey: ""
+  googleClientId: ""
+  googleClientSecret: ""
+  githubToken: ""
+
+# -- Config
+config:
+  postgresUser: withvibe
+  postgresDb: withvibe
+  webPublicUrl: "http://localhost:3000"
+  apiPublicUrl: "http://localhost:4000"
+  publicHost: localhost
+  logLevel: info
+  demoMode: ""
+  demoTemplateRepos: ""
+  repoBaseDir: /data/repos
+  nodeEnv: production
+
+# -- Service
+service:
+  type: ClusterIP
+  webPort: 3000
+  apiPort: 4000
+
+# -- Ingress (disabled by default for port-forward POC)
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: withvibe.local
+      paths:
+        - path: /
+          port: 3000
+  tls: []

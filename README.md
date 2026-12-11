@@ -182,6 +182,14 @@ server forwards the user's session cookie to NestJS over a same-origin path.
 | **[withvibe/withvibe-voter](https://github.com/withvibe/withvibe-voter)** | Apache 2.0 | Example plugin — turns any env into a team-voted workspace: the AI opens proposals the team votes on before they're built |
 | **[withvibe/vibe-aquarium](https://github.com/withvibe/vibe-aquarium)** | Apache 2.0 | Demo app — a minimal 3D aquarium you reshape live by chatting with the running app |
 
+## Kubernetes deployment (POC)
+
+A single-pod sidecar Helm chart that runs the full stack on **Minikube** or
+**AWS EKS** — no host Docker socket needed (uses an in-pod DinD sidecar).
+
+See **[deploy/k8s-poc/README.md](deploy/k8s-poc/README.md)** for setup
+instructions, including Windows/WSL prerequisites.
+
 ## Links
 
 - 🌐 **Website / product:** <https://withvibe.dev>

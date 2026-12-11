@@ -1,0 +1,234 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "withvibe-poc.fullname" . }}
+  namespace: {{ .Values.namespace }}
+  labels:
+    {{- include "withvibe-poc.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: Recreate  # RWO PVC — cannot have two pods at once
+  selector:
+    matchLabels:
+      {{- include "withvibe-poc.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "withvibe-poc.selectorLabels" . | nindent 8 }}
+    spec:
+      terminationGracePeriodSeconds: 30
+
+      volumes:
+        - name: shared-data
+          persistentVolumeClaim:
+            claimName: {{ include "withvibe-poc.fullname" . }}-data
+        # DinD needs its own ephemeral storage for overlay layers
+        - name: dind-storage
+          emptyDir: {}
+        # Shared repo dir so api and dind see the same paths
+        - name: repos
+          emptyDir: {}
+
+      # NOTE: No initContainers needed. The api entrypoint already retries
+      # prisma db push with backoff while postgres boots, and docker commands
+      # will fail gracefully until dind is ready. All containers start together
+      # in the same Pod; the readiness probes gate traffic.
+
+      containers:
+        # =====================================================================
+        # 1. DinD (Docker-in-Docker) sidecar — rootless would be ideal but the
+        #    api's compose spawning expects a standard docker socket.
+        # =====================================================================
+        - name: dind
+          image: {{ include "withvibe-poc.image" (dict "root" . "img" .Values.dind.image "tag" .Values.dind.tag) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            privileged: true  # Required for DinD
+          env:
+            - name: DOCKER_TLS_CERTDIR
+              value: ""  # Disable TLS for localhost-only communication
+          ports:
+            - containerPort: 2375
+              name: docker
+              protocol: TCP
+          volumeMounts:
+            - name: dind-storage
+              mountPath: /var/lib/docker
+            - name: repos
+              mountPath: {{ .Values.config.repoBaseDir }}
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          readinessProbe:
+            exec:
+              command: ["docker", "info"]
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 3
+
+        # =====================================================================
+        # 2. Postgres (skipped when externalDatabaseUrl is set)
+        # =====================================================================
+        {{- if not .Values.externalDatabaseUrl }}
+        - name: postgres
+          image: {{ include "withvibe-poc.image" (dict "root" . "img" .Values.postgres.image "tag" .Values.postgres.tag) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "withvibe-poc.fullname" . }}
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "withvibe-poc.fullname" . }}
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "withvibe-poc.fullname" . }}
+                  key: POSTGRES_DB
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          ports:
+            - containerPort: 5432
+              name: postgres
+              protocol: TCP
+          volumeMounts:
+            - name: shared-data
+              mountPath: /var/lib/postgresql/data
+              subPath: pgdata
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - {{ .Values.config.postgresUser }}
+                - -d
+                - {{ .Values.config.postgresDb }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - {{ .Values.config.postgresUser }}
+                - -d
+                - {{ .Values.config.postgresDb }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+        {{- end }}
+
+        # =====================================================================
+        # 3. API (NestJS) — drives Docker via DinD over TCP
+        # =====================================================================
+        - name: api
+          image: {{ include "withvibe-poc.image" (dict "root" . "img" .Values.api.image "tag" .Values.api.tag) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "withvibe-poc.fullname" . }}
+            - secretRef:
+                name: {{ include "withvibe-poc.fullname" . }}
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "withvibe-poc.fullname" . }}
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: {{ include "withvibe-poc.databaseUrl" . | quote }}
+            - name: PORT
+              value: "4000"
+            - name: IS_SANDBOX
+              value: "1"
+            - name: DOCKER_HOST
+              value: "tcp://localhost:2375"
+            - name: WITHVIBE_VERSION
+              value: {{ .Values.api.tag | quote }}
+          ports:
+            - containerPort: 4000
+              name: api
+              protocol: TCP
+          volumeMounts:
+            - name: repos
+              mountPath: {{ .Values.config.repoBaseDir }}
+            - name: shared-data
+              mountPath: /var/lib/withvibe/code-tunnel
+              subPath: code-tunnel-data
+            - name: shared-data
+              mountPath: /home/claude/.claude
+              subPath: claude-home
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 4000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 4000
+            initialDelaySeconds: 60
+            periodSeconds: 15
+            timeoutSeconds: 5
+
+        # =====================================================================
+        # 4. Web (Next.js standalone)
+        # =====================================================================
+        - name: web
+          image: {{ include "withvibe-poc.image" (dict "root" . "img" .Values.web.image "tag" .Values.web.tag) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: API_BASE_URL
+              value: "http://localhost:4000"
+            - name: NODE_ENV
+              value: {{ .Values.config.nodeEnv | quote }}
+            - name: PORT
+              value: "3000"
+            - name: NEXT_PUBLIC_DEMO_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "withvibe-poc.fullname" . }}
+                  key: DEMO_MODE
+          ports:
+            - containerPort: 3000
+              name: web
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
