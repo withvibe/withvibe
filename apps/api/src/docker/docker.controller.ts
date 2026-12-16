@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Inject,
   NotFoundException,
   Param,
   Post,
@@ -16,6 +17,8 @@ import type { AuthUser } from "../auth/jwt.strategy";
 import { PrismaService } from "../prisma/prisma.service";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
 import { DockerService } from "./docker.service";
+import { RUNTIME_ADAPTER } from "../runtime/runtime-adapter.token";
+import type { RuntimeAdapter } from "../runtime/runtime-adapter.interface";
 
 type Action = "start" | "stop" | "rebuild";
 type ServiceAction = "start" | "stop" | "restart" | "rebuild";
@@ -33,6 +36,7 @@ const SERVICE_NAME_RE = /^[a-zA-Z0-9_-]+$/;
 export class DockerContainerController {
   constructor(
     private readonly docker: DockerService,
+    @Inject(RUNTIME_ADAPTER) private readonly runtime: RuntimeAdapter,
     private readonly prisma: PrismaService,
     private readonly access: WorkspaceAccessService
   ) {}
@@ -64,7 +68,7 @@ export class DockerContainerController {
       if (!SERVICE_NAME_RE.test(service)) {
         throw new BadRequestException("invalid service name");
       }
-      await this.docker.serviceAction(
+      await this.runtime.serviceAction(
         envId,
         service,
         action as ServiceAction
@@ -82,9 +86,9 @@ export class DockerContainerController {
       );
     }
     const envAction = action as Action;
-    if (envAction === "start") await this.docker.startEnvironment(envId);
-    else if (envAction === "stop") await this.docker.stopEnvironment(envId);
-    else await this.docker.rebuildEnvironment(envId);
+    if (envAction === "start") await this.runtime.startEnvironment(envId);
+    else if (envAction === "stop") await this.runtime.stopEnvironment(envId);
+    else await this.runtime.rebuildEnvironment(envId);
     return { ok: true };
   }
 
@@ -104,14 +108,14 @@ export class DockerContainerController {
       };
 
       // 1) Subscribe to the in-memory build/lifecycle log buffer.
-      const unsubscribe = this.docker.subscribeLogs(envId, (chunk) => {
+      const unsubscribe = this.runtime.subscribeLogs(envId, (chunk) => {
         send({ type: "log", text: chunk });
       });
 
       // 2) Spawn `docker compose logs -f` for running container stdout.
       let child: import("child_process").ChildProcess | null = null;
       void (async () => {
-        const spawned = await this.docker.spawnLogProcess(envId);
+        const spawned = await this.runtime.spawnLogProcess(envId);
         if (closed) {
           // Unsubscribed before spawn finished — kill it.
           if (!("error" in spawned)) spawned.child.kill("SIGTERM");
@@ -146,7 +150,7 @@ export class DockerContainerController {
     @Param("envId") envId: string
   ) {
     await this.assertEnv(user.id, workspaceId, envId);
-    return this.docker.listEnvContainers(envId);
+    return this.runtime.listEnvContainers(envId);
   }
 
   private async assertEnv(

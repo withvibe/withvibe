@@ -136,6 +136,26 @@ export class WorkspacesController {
     return this.workspaces.migrateEnvsToConfiguredStorage(user.id, id);
   }
 
+  @Get(":id/settings/registry")
+  getRegistry(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.workspaces.getRegistry(user.id, id);
+  }
+
+  @Patch(":id/settings/registry")
+  updateRegistry(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Body()
+    body: {
+      containerRegistry?: unknown;
+      containerRegistryRegion?: unknown;
+      containerRegistryType?: unknown;
+    }
+  ) {
+    this.assertNotDemo();
+    return this.workspaces.updateRegistry(user.id, id, body);
+  }
+
   @Get(":id/settings/secrets")
   listSecrets(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.secrets.list(user.id, id);

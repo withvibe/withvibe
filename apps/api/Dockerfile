@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # ---------- builder ---------------------------------------------------------
-FROM node:20-slim AS builder
+FROM node:22-slim AS builder
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
@@ -26,7 +26,8 @@ COPY apps/web/package.json apps/web/
 COPY packages/db/package.json packages/db/
 
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
-    pnpm install --frozen-lockfile
+    chmod -R +x /root/.cache/node/corepack/*/pnpm/*/dist/node_modules/node-gyp/gyp/ 2>/dev/null || true \
+    && pnpm install --frozen-lockfile
 
 # Source after install so edits don't bust the dep cache.
 COPY packages/db packages/db
@@ -43,7 +44,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm --filter @withvibe/api --prod deploy /out/api
 
 # ---------- runtime ---------------------------------------------------------
-FROM node:20-slim AS runtime
+FROM node:22-slim AS runtime
 
 # tini: PID 1 so SIGTERM reaches Node.
 # git: worktree.service.ts shells out to git.
@@ -140,6 +141,10 @@ WORKDIR /app
 # /out/api contains: package.json, dist/, node_modules/ (with @withvibe/db
 # materialized including its built dist/ and prisma generated/ output).
 COPY --from=builder /out/api ./
+
+# prisma CLI is a devDependency but the entrypoint needs it for `prisma db push`.
+# Pre-cache it so the entrypoint's `npx --yes prisma` doesn't download at boot.
+RUN npx --yes prisma --version
 
 # Symlink the wrapper into every claude-agent-sdk native package dir under
 # .pnpm so the SDK finds it regardless of which platform variant it tries

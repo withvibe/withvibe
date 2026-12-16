@@ -12,7 +12,7 @@ review pass.
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 [![CLI: Apache 2.0](https://img.shields.io/badge/CLI-Apache%202.0-blue.svg)](https://github.com/withvibe/withvibe-cli)
-[![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen.svg)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen.svg)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-%E2%89%A59-orange.svg)](https://pnpm.io)
 [![Website](https://img.shields.io/badge/website-withvibe.dev-7c3aed.svg)](https://withvibe.dev)
 
@@ -189,6 +189,79 @@ A single-pod sidecar Helm chart that runs the full stack on **Minikube** or
 
 See **[deploy/k8s-poc/README.md](deploy/k8s-poc/README.md)** for setup
 instructions, including Windows/WSL prerequisites.
+
+## Kubernetes deployment (Production — Helm)
+
+A production-grade Helm chart using native Kubernetes namespace spawning.
+Each developer environment gets its own namespace with RBAC, NetworkPolicy,
+ResourceQuota, and Pod Security Admission.
+
+### Architecture
+
+The API uses a **Runtime Driver Abstraction** (`RUNTIME_DRIVER` env var):
+- `docker` — existing Docker/Compose workflow (default for `withvibe` CLI)
+- `kubernetes` — native K8s namespace spawner for EKS/Minikube
+
+### Local testing (Minikube)
+
+```bash
+# 1. Start Minikube
+minikube start --driver=docker
+
+# 2. Point Docker to Minikube's daemon
+eval $(minikube docker-env)          # Linux/Mac
+# minikube docker-env --shell powershell | Invoke-Expression  # Windows
+
+# 3. Build images
+docker build -t withvibe/api:latest -f apps/api/Dockerfile .
+docker build -t withvibe/web:latest -f apps/web/Dockerfile .
+
+# 4. Create namespace
+kubectl create namespace withvibe-system
+
+# 5. Install with built-in Postgres enabled
+helm install withvibe deploy/helm/withvibe/ \
+  --namespace withvibe-system \
+  --set runtimeDriver=kubernetes \
+  --set image.api.pullPolicy=Never \
+  --set image.web.pullPolicy=Never \
+  --set postgresql.enabled=true \
+  --set database.host=postgres \
+  --set database.password=test \
+  --set database.user=withvibe \
+  --set database.name=withvibe
+
+# 6. Watch pods come up
+kubectl get pods -n withvibe-system -w
+```
+
+### EKS deployment
+
+```bash
+helm install withvibe deploy/helm/withvibe/ \
+  --namespace withvibe-system \
+  --set runtimeDriver=kubernetes \
+  --set database.host=your-rds-host.region.rds.amazonaws.com \
+  --set database.password=your-password \
+  --set database.user=withvibe \
+  --set database.name=withvibe \
+  --set containerRegistry.url=123456789.dkr.ecr.us-east-1.amazonaws.com \
+  --set ingress.enabled=true \
+  --set ingress.host=withvibe.example.com \
+  --set preview.domain=preview.example.com
+```
+
+### Helm values reference
+
+| Value | Default | Description |
+| --- | --- | --- |
+| `runtimeDriver` | `kubernetes` | `docker` or `kubernetes` |
+| `jwtSecret` | (auto-generated) | JWT signing secret |
+| `skipMigrate` | `false` | Skip `prisma db push` on startup |
+| `postgresql.enabled` | `false` | Deploy an in-cluster Postgres (dev/Minikube) |
+| `database.host` | `""` | Postgres hostname (use `postgres` with built-in) |
+| `ingress.enabled` | `true` | Create an Ingress for the web UI |
+| `containerRegistry.url` | `""` | ECR/GCR/DockerHub registry URL |
 
 ## Links
 

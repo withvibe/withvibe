@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Inject,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -19,6 +20,8 @@ import { DemoModeService } from "../common/demo-mode.service";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { AgentSeedService } from "../agents/agent-seed.service";
 import { DockerService } from "../docker/docker.service";
+import { RUNTIME_ADAPTER } from "../runtime/runtime-adapter.token";
+import type { RuntimeAdapter } from "../runtime/runtime-adapter.interface";
 import {
   assertComposeStringSafe,
   ComposeSecurityError,
@@ -75,6 +78,7 @@ export class EnvsService {
     private readonly envClones: EnvCloneService,
     private readonly agentSeed: AgentSeedService,
     private readonly docker: DockerService,
+    @Inject(RUNTIME_ADAPTER) private readonly runtime: RuntimeAdapter,
     private readonly templateMaterializer: TemplateMaterializerService,
     private readonly portAllocator: PortAllocatorService,
     private readonly runner: ClaudeRunnerService,
@@ -741,7 +745,7 @@ export class EnvsService {
             }
           }
           this.logger.info(`Demo auto-start: building + starting env ${env.id}`);
-          await this.docker.startEnvironment(env.id);
+          await this.runtime.startEnvironment(env.id);
         } catch (err) {
           this.logger.error(`env ${env.id} setup/auto-start failed: ${err}`);
         }
@@ -1014,7 +1018,7 @@ export class EnvsService {
         // purgeVolumes: this is a delete, not a stop — the env's named
         // volumes (db data, caches, node_modules) go with it. Nothing else
         // ever removes them, so skipping this leaks them permanently.
-        await this.docker.stopEnvironment(envId, { purgeVolumes: true });
+        await this.runtime.stopEnvironment(envId, { purgeVolumes: true });
       } catch {
         // already logged by docker service
       }

@@ -153,6 +153,12 @@ model Workspace {
   storageS3AccessKeyId    String?
   storageS3SecretAccessKey String?
   storageS3Prefix         String?
+  // Container registry for K8s deployments. When RUNTIME_DRIVER=kubernetes,
+  // stable service images are pulled from this registry. Env-specific builds
+  // are pushed here too. Same posture as storageS3* fields.
+  containerRegistry       String?   // e.g. "123456789.dkr.ecr.us-east-1.amazonaws.com"
+  containerRegistryRegion String?   // AWS region for ECR auth token refresh
+  containerRegistryType   String?   // "ecr" | "gcr" | "dockerhub" | "generic"
   deletedAt         DateTime?
   createdAt         DateTime  @default(now())
 

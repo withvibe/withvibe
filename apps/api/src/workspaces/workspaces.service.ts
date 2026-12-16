@@ -634,6 +634,60 @@ export class WorkspacesService {
     return { ok: true };
   }
 
+  async getRegistry(userId: string, workspaceId: string) {
+    await this.access.member(userId, workspaceId);
+    const ws = await this.prisma.client.workspace.findUnique({
+      where: { id: workspaceId },
+      select: {
+        containerRegistry: true,
+        containerRegistryRegion: true,
+        containerRegistryType: true,
+      },
+    });
+    return {
+      containerRegistry: ws?.containerRegistry ?? null,
+      containerRegistryRegion: ws?.containerRegistryRegion ?? null,
+      containerRegistryType: ws?.containerRegistryType ?? null,
+    };
+  }
+
+  async updateRegistry(
+    userId: string,
+    workspaceId: string,
+    body: {
+      containerRegistry?: unknown;
+      containerRegistryRegion?: unknown;
+      containerRegistryType?: unknown;
+    }
+  ) {
+    await this.access.admin(userId, workspaceId);
+    const trimOrNull = (v: unknown) =>
+      typeof v === "string" && v.trim() ? v.trim() : null;
+
+    const VALID_TYPES = ["ecr", "gcr", "dockerhub", "generic"];
+    const data: Record<string, unknown> = {};
+
+    if (body.containerRegistry !== undefined)
+      data.containerRegistry = trimOrNull(body.containerRegistry);
+    if (body.containerRegistryRegion !== undefined)
+      data.containerRegistryRegion = trimOrNull(body.containerRegistryRegion);
+    if (body.containerRegistryType !== undefined) {
+      const v = trimOrNull(body.containerRegistryType);
+      if (v && !VALID_TYPES.includes(v)) {
+        throw new BadRequestException(
+          `containerRegistryType must be one of: ${VALID_TYPES.join(", ")}`
+        );
+      }
+      data.containerRegistryType = v;
+    }
+
+    await this.prisma.client.workspace.update({
+      where: { id: workspaceId },
+      data,
+    });
+    return { ok: true };
+  }
+
   /**
    * Copy every active env's compose + assets that currently live in the
    * env clone directory into the configured storage backend. Use after

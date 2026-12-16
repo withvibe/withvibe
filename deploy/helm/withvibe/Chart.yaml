@@ -1,0 +1,6 @@
+apiVersion: v2
+name: withvibe
+description: WithVibe control-plane — Native Kubernetes Namespace Spawner
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

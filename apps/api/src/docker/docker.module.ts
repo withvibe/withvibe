@@ -1,5 +1,6 @@
 import { Global, Module } from "@nestjs/common";
 import { AuthModule } from "../auth/auth.module";
+import { RuntimeModule } from "../runtime/runtime.module";
 import { DockerService } from "./docker.service";
 import { DockerContainerController } from "./docker.controller";
 import { DbViewerService } from "./db-viewer.service";
@@ -21,7 +22,7 @@ import { CodeTunnelController } from "./code-tunnel.controller";
 
 @Global()
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, RuntimeModule],
   controllers: [
     DockerContainerController,
     DbViewerController,

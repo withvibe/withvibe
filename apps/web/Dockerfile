@@ -29,10 +29,9 @@ COPY apps/web apps/web
 
 # next.config.ts reads API_BASE_URL at config-load time to build the
 # /api/auth/* rewrite. With output:"standalone" Next snapshots the rewrite
-# target into the bundle, so this MUST be set at build time. Default to the
-# compose service name; override with `--build-arg API_BASE_URL=…` if the
-# api lives somewhere else.
-ARG API_BASE_URL=http://api:4000
+# target into the bundle, so this MUST be set at build time.
+# Default: K8s service name. For Docker Compose: --build-arg API_BASE_URL=http://api:4000
+ARG API_BASE_URL=http://withvibe-api:4000
 ENV API_BASE_URL=${API_BASE_URL}
 
 # Generate the Prisma client (db's prebuild hook) so web's typecheck/build

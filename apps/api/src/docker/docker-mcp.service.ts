@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Inject, Injectable } from "@nestjs/common";
 import { z } from "zod";
 import {
   createSdkMcpServer,
@@ -7,6 +7,8 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
 import { DockerService } from "./docker.service";
+import { RUNTIME_ADAPTER } from "../runtime/runtime-adapter.token";
+import type { RuntimeAdapter } from "../runtime/runtime-adapter.interface";
 import type {
   McpServerSpec,
   McpToolDescriptor,
@@ -104,7 +106,8 @@ export class DockerMcpService {
     @InjectPinoLogger(DockerMcpService.name)
     private readonly logger: PinoLogger,
     private readonly prisma: PrismaService,
-    private readonly docker: DockerService
+    private readonly docker: DockerService,
+    @Inject(RUNTIME_ADAPTER) private readonly runtime: RuntimeAdapter
   ) {}
 
   describeMcpServer(envId: string): McpServerSpec {
@@ -115,7 +118,7 @@ export class DockerMcpService {
       inputShape: {} as Record<string, never>,
       async handler() {
         self.logger.info(`[docker-mcp] start_env(${envId})`);
-        await self.docker.startEnvironment(envId);
+        await self.runtime.startEnvironment(envId);
         return {
           content: [
             {
@@ -133,7 +136,7 @@ export class DockerMcpService {
       inputShape: {} as Record<string, never>,
       async handler() {
         self.logger.info(`[docker-mcp] stop_env(${envId})`);
-        await self.docker.stopEnvironment(envId);
+        await self.runtime.stopEnvironment(envId);
         return {
           content: [
             {
@@ -151,7 +154,7 @@ export class DockerMcpService {
       inputShape: {} as Record<string, never>,
       async handler() {
         self.logger.info(`[docker-mcp] rebuild_env(${envId})`);
-        await self.docker.rebuildEnvironment(envId);
+        await self.runtime.rebuildEnvironment(envId);
         return {
           content: [
             {
@@ -183,7 +186,7 @@ export class DockerMcpService {
             isError: true,
           };
         }
-        const { containers } = await self.docker.listEnvContainers(envId);
+        const { containers } = await self.runtime.listEnvContainers(envId);
         const lines = [
           `status: ${env.containerStatus}`,
           env.containerError ? `error: ${env.containerError}` : null,
@@ -272,7 +275,7 @@ export class DockerMcpService {
       inputShape: LOGS_SHAPE,
       async handler(raw) {
         const input = z.object(LOGS_SHAPE).parse(raw);
-        const snapshot = self.docker.getLogBufferSnapshot(
+        const snapshot = self.runtime.getLogBufferSnapshot(
           envId,
           input.maxChars ?? 8000
         );
@@ -302,7 +305,7 @@ export class DockerMcpService {
         self.logger.info(
           `[docker-mcp] get_env_service_logs(${envId}, service=${input.service}, tail=${tail})`
         );
-        const result = await self.docker.getServiceLogs(
+        const result = await self.runtime.getServiceLogs(
           envId,
           input.service,
           tail

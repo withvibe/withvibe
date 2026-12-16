@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "withvibe.fullname" . }}-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "withvibe.labels" . | nindent 4 }}
+data:
+  RUNTIME_DRIVER: {{ .Values.runtimeDriver | quote }}
+  WV_CONTAINER_REGISTRY: {{ .Values.containerRegistry.url | quote }}
+  WV_STORAGE_CLASS: {{ .Values.envDefaults.storageClass | quote }}
+  WV_PVC_SIZE: {{ .Values.envDefaults.pvcSize | quote }}
+  WV_ENV_TTL_SECONDS: {{ .Values.envDefaults.ttlSeconds | quote }}
+  WV_PREVIEW_DOMAIN: {{ .Values.preview.domain | quote }}
+  WV_INGRESS_CLASS: {{ .Values.preview.ingressClassName | quote }}
+  WV_TLS_SECRET: {{ .Values.preview.tlsSecretName | quote }}
+  CODE_SERVER_IMAGE: {{ .Values.envDefaults.codeServerImage | quote }}
+  CLAUDE_RUNNER_IMAGE: {{ .Values.envDefaults.claudeRunnerImage | quote }}
+  QA_BROWSER_IMAGE: {{ .Values.envDefaults.qaBrowserImage | quote }}
+  NODE_ENV: production

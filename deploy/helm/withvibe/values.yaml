@@ -1,0 +1,87 @@
+replicaCount: 1
+
+jwtSecret: ""
+skipMigrate: false
+
+image:
+  api:
+    repository: withvibe/api
+    tag: latest
+    pullPolicy: IfNotPresent
+  web:
+    repository: withvibe/web
+    tag: latest
+    pullPolicy: IfNotPresent
+
+runtimeDriver: kubernetes
+
+database:
+  host: ""
+  port: 5432
+  name: withvibe
+  user: withvibe
+  password: ""
+  existingSecret: ""
+  existingSecretKey: DATABASE_URL
+
+containerRegistry:
+  url: ""
+  region: us-east-1
+  type: ecr
+
+envDefaults:
+  ttlSeconds: 86400
+  storageClass: efs-sc
+  pvcSize: 20Gi
+  codeServerImage: withvibe-code-server:latest
+  claudeRunnerImage: withvibe-claude-runner:latest
+  qaBrowserImage: withvibe-qa-browser:latest
+
+preview:
+  domain: ""
+  ingressClassName: nginx
+  tlsSecretName: ""
+
+ingress:
+  enabled: true
+  className: nginx
+  host: ""
+  tls:
+    enabled: false
+    secretName: ""
+
+serviceAccount:
+  create: true
+  name: withvibe-api
+  annotations: {}
+
+clusterRole:
+  create: true
+
+resources:
+  api:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  web:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+postgresql:
+  enabled: false
+  image: postgres:16
+  user: withvibe
+  password: test
+  database: withvibe
+  storage: 1Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
