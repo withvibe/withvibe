@@ -53,8 +53,10 @@ export class PluginPostgresService implements OnApplicationBootstrap {
       );
     }
     const parsed = new URL(url);
-    this.host = parsed.hostname;
-    this.port = parsed.port ? Number(parsed.port) : 5432;
+    // Match node-postgres/Prisma URL semantics, including an explicitly
+    // selected Unix socket. Ignoring this could target a different server.
+    this.host = parsed.searchParams.get("host") || parsed.hostname;
+    this.port = Number(parsed.searchParams.get("port") || parsed.port || 5432);
     this.adminUser = decodeURIComponent(parsed.username);
     this.adminPassword = decodeURIComponent(parsed.password);
     this.mainDb = parsed.pathname.replace(/^\//, "") || "withvibe";
