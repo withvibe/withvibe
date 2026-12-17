@@ -32,6 +32,164 @@ enum ComputeTarget {
   fargate
 }
 
+// Account ownership is separate from the compute driver. Managed is reserved
+// for the commercial Cloud adapter; the current driver refuses to start it.
+enum FargateDestination {
+  byoc
+  managed
+}
+
+// Durable provider facts, not invoice lines. No cascading relations: task
+// history must survive env/workspace deletion and disconnect/reconnect.
+// Reviewed SQL also enforces stoppedAt >= startedAt (Prisma has no CHECK DSL).
+model ComputeRuntimeObservation {
+  taskArn          String @id
+  envId            String
+  workspaceId      String
+  deploymentId     String
+  destination      FargateDestination
+  region           String
+  clusterArn       String
+  roleArn          String
+  externalId       String
+  cpu              String?
+  memory           String?
+  providerCreatedAt DateTime?
+  pullStartedAt    DateTime?
+  startedAt        DateTime?
+  stoppedAt        DateTime?
+  firstObservedAt  DateTime @default(now())
+  lastObservedAt   DateTime
+  // Provider evidence time; receiving a delayed event does not make it fresh.
+  lastVerifiedAt   DateTime?
+  // Missing provider history is a review case, never an invented stop time.
+  unresolvedSince  DateTime?
+  lastEventVersion Int @default(0)
+
+  @@index([workspaceId, startedAt])
+  @@index([deploymentId, stoppedAt, lastObservedAt])
+}
+
+// Opt-in durable provider request journal. The unique activeEnvId prevents
+// overlapping starts while AWS acceptance is ambiguous; NULL releases the slot.
+model ComputeLaunchIntent {
+  id                String @id
+  generation        Int
+  cancelRequestedAt DateTime?
+  activeEnvId       String? @unique
+  envId             String
+  workspaceId       String
+  deploymentId      String
+  destination       FargateDestination
+  region            String
+  clusterArn        String
+  roleArn           String
+  externalId        String
+  taskDefinitionArn String @unique
+  runInput          Json
+  requestHash       String
+  bridgeCert        String
+  taskArn           String? @unique
+  state             String @default("prepared")
+  attempts          Int @default(0)
+  firstSubmittedAt  DateTime?
+  leaseUntil        DateTime?
+  lastError         String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([deploymentId, state, leaseUntil])
+}
+
+model ComputeEnvLifecycle {
+  envId      String @id
+  generation Int @default(0)
+  desired    String @default("stopped")
+}
+
+// Only a validated minimum event is retained (no container env/overrides).
+model ComputeLifecycleEvent {
+  id           String @id
+  payloadHash  String
+  taskArn      String
+  providerVersion Int
+  payload      Json
+  state        String @default("pending")
+  attempts     Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  lastError    String?
+  receivedAt   DateTime @default(now())
+  processedAt  DateTime?
+
+  @@index([state, nextAttemptAt])
+}
+
+// Commercial Cloud only. No module/endpoint registers or activates admission.
+model CloudComputeBudget {
+  id                    String @id
+  workspaceId           String
+  periodStart           DateTime
+  periodEnd             DateTime
+  currency              String
+  limitMicroMinor       BigInt
+  safetyBufferMicroMinor BigInt
+  reservationDurationMs Int
+  maxUsageAgeMs         Int
+  usageVerifiedAt       DateTime?
+  catalog               Json
+  createdAt             DateTime @default(now())
+
+  @@unique([workspaceId, periodStart])
+}
+
+// Append-only operator approval evidence, separate from payment entitlement.
+model CloudComputeApproval {
+  id String @id
+  workspaceId String
+  fingerprint String
+  policy Json
+  createdAt DateTime @default(now())
+}
+
+// Transport canaries are audit evidence, never ECS runtime/usage facts.
+model ComputeLifecycleTransportProbe {
+  id String @id
+  payloadHash String
+  deploymentId String
+  accountId String
+  region String
+  clusterArn String
+  receivedAt DateTime @default(now())
+}
+
+model CloudComputeReservation {
+  id               String @id
+  workspaceId      String
+  envId            String
+  budgetId         String
+  launchIntentId   String? @unique
+  sizeId           String
+  rateVersion      String
+  currency         String
+  cpu              Int
+  memoryMiB        Int
+  microMinorPerMinute String
+  reservedMicroMinor BigInt
+  settledAt        DateTime?
+  createdAt        DateTime @default(now())
+
+  @@index([workspaceId, settledAt])
+}
+
+// Durable operator signal/outbox; no notification or destructive stop sender.
+model CloudBudgetSignal {
+  id          String @id
+  workspaceId String
+  budgetId    String
+  reason      String
+  createdAt   DateTime @default(now())
+}
+
 enum RoutingMode {
   port
   subdomain
@@ -454,6 +612,13 @@ model Env {
   // request or Workspace.defaultComputeTarget and never changed after —
   // moving a running env between targets would mean re-provisioning it.
   computeTarget    ComputeTarget  @default(local)
+  // Meaningful only for fargate; existing Fargate envs remain BYOC.
+  fargateDestination FargateDestination @default(byoc)
+  // Selected from the operator-approved catalog; immutable after creation.
+  managedSizeId String?
+  // Operator-only connection snapshot, never supplied by a tenant or returned
+  // in environment API payloads. Retains the original account/EFS on restart.
+  fargateManagedConnection Json?
   // fargate only: the live ECS task + its public IP (SG-restricted to the
   // platform), refreshed on start/status; null when stopped or local.
   fargateTaskArn   String?
