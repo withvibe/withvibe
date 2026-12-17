@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Inject,
+  Optional,
   NotFoundException,
 } from "@nestjs/common";
 import { execFile } from "child_process";
@@ -24,6 +26,8 @@ import { SERVICE_PRESETS } from "../env-spec/service-presets";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { AgentSeedService } from "../agents/agent-seed.service";
 import { EnvComputeService } from "../compute/env-compute.service";
+import { MANAGED_FARGATE_ADMISSION, type ManagedFargateAdmission } from "../compute/fargate/managed-fargate-admission";
+import { FargateConnectionResolverService } from "../compute/fargate/fargate-connection-resolver.service";
 import {
   assertComposeStringSafe,
   ComposeSecurityError,
@@ -88,7 +92,9 @@ export class EnvsService {
     private readonly portAllocator: PortAllocatorService,
     private readonly runner: ClaudeRunnerService,
     private readonly storage: StorageService,
-    private readonly activeRuns: ActiveRunsService
+    private readonly activeRuns: ActiveRunsService,
+    private readonly fargateConnections: FargateConnectionResolverService,
+    @Optional() @Inject(MANAGED_FARGATE_ADMISSION) private readonly managed?: ManagedFargateAdmission,
   ) {}
 
   async list(userId: string, workspaceId: string) {
@@ -115,6 +121,9 @@ export class EnvsService {
       createdBy: e.createdBy,
       repos: e.envRepos.map((er) => er.repo),
       messageCount: e._count.messages,
+      computeTarget: e.computeTarget,
+      fargateDestination: e.computeTarget === "fargate" ? e.fargateDestination : null,
+      managedSizeId: e.managedSizeId,
     }));
   }
 
@@ -192,6 +201,8 @@ export class EnvsService {
       chatEngine: env.chatEngine,
       qaBrowserMode: env.qaBrowserMode,
       computeTarget: env.computeTarget,
+      fargateDestination: env.computeTarget === "fargate" ? env.fargateDestination : null,
+      managedSizeId: env.managedSizeId,
       modelChoice: env.modelChoice,
       sandboxBypass: env.sandboxBypass,
       runnerStatus,
@@ -245,7 +256,8 @@ export class EnvsService {
    */
   private async resolveComputeTarget(
     workspaceId: string,
-    requested: unknown
+    requested: unknown,
+    destination: "byoc" | "managed" = "byoc",
   ): Promise<ComputeTarget> {
     let target: ComputeTarget;
     if (requested === undefined || requested === null) {
@@ -285,7 +297,8 @@ export class EnvsService {
           `Connect one in Settings → AWS compute, then create the environment with "fargate".`
       );
     }
-    if (target === "fargate") {
+    if (destination === "managed" && target !== "fargate") throw new BadRequestException("Managed destination requires Fargate compute");
+    if (target === "fargate" && destination === "byoc") {
       // Fargate needs a verified client-AWS-account connection: envs deploy
       // into the CLIENT's cloud (SaaS model), and without a connection there
       // is nowhere to deploy. Refused here rather than at start time so no
@@ -318,10 +331,20 @@ export class EnvsService {
       routingBaseDomain?: unknown;
       qaBrowserMode?: unknown;
       computeTarget?: unknown;
+      fargateDestination?: unknown;
+      managedSizeId?: unknown;
       serviceSpec?: unknown;
     }
   ) {
     await this.access.member(userId, workspaceId);
+
+    const destination = body.fargateDestination ?? "byoc";
+    if (destination !== "byoc" && destination !== "managed") throw new BadRequestException("Invalid Fargate destination");
+    const managedSizeId = typeof body.managedSizeId === "string" ? body.managedSizeId : null;
+    if (destination === "managed") {
+      if (!this.managed || !managedSizeId) throw new BadRequestException("Managed execution requires an approved size and operator configuration");
+      await this.managed.validateCreate(workspaceId, managedSizeId);
+    } else if (body.managedSizeId !== undefined) throw new BadRequestException("A managed size cannot be selected for BYOC");
 
     const title = typeof body.title === "string" ? body.title.trim() : "";
     if (!title) throw new BadRequestException("Title is required");
@@ -455,7 +478,8 @@ export class EnvsService {
     // the workspace default fills in when it doesn't.
     const computeTarget = await this.resolveComputeTarget(
       workspaceId,
-      body.computeTarget
+      body.computeTarget,
+      destination,
     );
 
     // Routing config: a template-backed env inherits unconditionally (the
@@ -572,6 +596,11 @@ export class EnvsService {
         routingBaseDomain,
         qaBrowserMode,
         computeTarget,
+        fargateDestination: destination,
+        ...(destination === "managed" ? {
+          managedSizeId,
+          fargateManagedConnection: { ...this.fargateConnections.snapshotForCreation() },
+        } : {}),
         // Fargate envs must run the AI inside the sandbox, never in-process
         // on the platform host — pin the containerized engine. The context
         // builder enforces the same pin at runtime regardless of this row.

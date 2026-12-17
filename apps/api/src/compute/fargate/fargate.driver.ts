@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from "@nestjs/common";
+import { BadRequestException, Injectable, Inject, Optional } from "@nestjs/common";
 import { readFile } from "fs/promises";
 import path from "path";
 import {
@@ -8,6 +8,7 @@ import {
   DescribeTasksCommand,
   ExecuteCommandCommand,
   type Task,
+  type RunTaskCommandInput,
 } from "@aws-sdk/client-ecs";
 import * as pty from "node-pty";
 import { DescribeNetworkInterfacesCommand } from "@aws-sdk/client-ec2";
@@ -16,12 +17,13 @@ import {
   FilterLogEventsCommand,
   DescribeLogStreamsCommand,
 } from "@aws-sdk/client-cloudwatch-logs";
-import type { AwsComputeConnectionModel as AwsComputeConnection } from "@withvibe/db";
 import { PrismaService } from "../../prisma/prisma.service";
 import { DockerService } from "../../docker/docker.service";
 import { EnvLogBufferService } from "../env-log-buffer.service";
 import { AwsClientsService } from "./aws-clients.service";
-import { AwsConnectionService } from "./aws-connection.service";
+import { FargateConnectionResolverService, taskBelongsToConnection, type FargateResolvedConnection } from "./fargate-connection-resolver.service";
+import { bindManagedFargateResources } from "./managed-fargate-resources";
+import { MANAGED_FARGATE_ADMISSION, type ManagedFargateAdmission, type ManagedFargateGrant } from "./managed-fargate-admission";
 import { TraefikDynamicService } from "./traefik-dynamic.service";
 import { EfsStorageService } from "./efs-storage.service";
 import { GitProxyService } from "../../git-proxy/git-proxy.service";
@@ -45,6 +47,9 @@ import type {
   ShellSession,
 } from "../env-compute-driver";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
+import { ComputeRuntimeService } from "../runtime/compute-runtime.service";
+import { ReliableLifecycleService } from "../runtime/reliable-lifecycle.service";
+import { ActiveLaunchConflict, LaunchCancelled } from "../runtime/launch-journal";
 
 /** How long to wait for a RunTask'd task to reach RUNNING + get an IP. */
 /**
@@ -88,19 +93,31 @@ export class FargateDriver implements EnvComputeDriver {
     private readonly docker: DockerService,
     private readonly logBuffer: EnvLogBufferService,
     private readonly aws: AwsClientsService,
-    private readonly connections: AwsConnectionService,
+    private readonly connections: FargateConnectionResolverService,
     private readonly traefik: TraefikDynamicService,
     private readonly efs: EfsStorageService,
     private readonly bridge: FargateExecService,
     private readonly gitProxy: GitProxyService,
-    private readonly sandboxRepos: SandboxReposService
+    private readonly sandboxRepos: SandboxReposService,
+    private readonly runtime: ComputeRuntimeService,
+    private readonly lifecycle: ReliableLifecycleService,
+    @Optional() @Inject(MANAGED_FARGATE_ADMISSION) private readonly managedAdmission?: ManagedFargateAdmission
   ) {}
 
   // ---------- lifecycle ------------------------------------------------------
 
   async startEnvironment(envId: string): Promise<void> {
-    await this.setStatus(envId, "starting", { error: null });
-    void this.startBg(envId);
+    await this.assertDestination(envId);
+    await this.assertNoActiveLaunch(envId);
+    const grant = await this.admitManaged(envId, "start");
+    try {
+      await this.setStatus(envId, "starting", { error: null });
+      const generation = this.lifecycle.enabled ? await this.lifecycle.journal.beginStart(envId) : undefined;
+      void this.startBg(envId, generation, grant);
+    } catch (error) {
+      if (grant) await this.managedAdmission?.cancelBeforeLaunch({ reservationId: grant.reservationId });
+      throw error;
+    }
   }
 
   async stopEnvironment(
@@ -111,20 +128,48 @@ export class FargateDriver implements EnvComputeDriver {
     // accumulates orphaned directories nobody can reach.
     options: { purgeVolumes?: boolean } = {}
   ): Promise<void> {
+    const env = await this.prisma.client.env.findUniqueOrThrow({ where: { id: envId }, select: { fargateDestination: true } });
     await this.setStatus(envId, "stopping", { error: null });
-    void this.stopBg(envId, { purgeVolumes: options.purgeVolumes === true });
+    if (this.lifecycle.enabled) await this.lifecycle.journal.requestStop(envId);
+    void this.stopBg(envId, { purgeVolumes: options.purgeVolumes === true, waitForTermination: env.fargateDestination === "managed" }).catch((error) => this.logger.error(`[fargate] stop requires operator review: ${this.errMsg(error)}`));
   }
 
   async rebuildEnvironment(envId: string): Promise<void> {
+    await this.assertDestination(envId);
+    // Validate prerequisites before interrupting the old task. Reserving now
+    // would collide with that task's unsettled reservation for this env.
+    await this.preflightManaged(envId, "rebuild");
     // Images-only: "rebuild" = stop the task and run a fresh one (which
     // re-registers the task definition and re-pulls image tags).
     await this.setStatus(envId, "building", { error: null });
+    if (this.lifecycle.enabled) await this.lifecycle.journal.requestStop(envId);
+    let expectedGeneration = this.lifecycle.enabled
+      ? (await this.prisma.client.computeEnvLifecycle.findUnique({ where: { envId } }))?.generation
+      : undefined;
     void (async () => {
+      let enteredStart = false;
+      let grant: ManagedFargateGrant | undefined;
       try {
-        await this.stopBg(envId, { silent: true });
-        await this.startBg(envId);
+        await this.stopBg(envId, { silent: true, waitForTermination: this.lifecycle.enabled });
+        // STOPPED observation settles the old interval/reservation before fresh admission.
+        grant = await this.admitManaged(envId, "rebuild");
+        const generation = this.lifecycle.enabled ? await this.lifecycle.journal.beginStart(envId) : undefined;
+        expectedGeneration = generation;
+        enteredStart = true;
+        await this.startBg(envId, generation, grant);
       } catch (err) {
-        await this.fail(envId, `rebuild failed: ${this.errMsg(err)}`);
+        if (grant && !enteredStart) await this.managedAdmission?.cancelBeforeLaunch({ reservationId: grant.reservationId });
+        if (err instanceof LaunchCancelled || err instanceof ActiveLaunchConflict) return;
+        await this.prisma.client.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT "id" FROM "Env" WHERE "id" = ${envId} FOR UPDATE`;
+          const current = await tx.env.findUnique({ where: { id: envId } });
+          if (!current || current.containerStatus !== "building") return;
+          if (this.lifecycle.enabled && (await tx.computeEnvLifecycle.findUnique({ where: { envId } }))?.generation !== expectedGeneration) return;
+          const message = `rebuild failed: ${this.errMsg(err)}`;
+          this.logger.error(`[fargate] env ${envId}: ${message}`);
+          this.logBuffer.push(envId, `[fargate] ERROR: ${message}\n`);
+          await tx.env.update({ where: { id: envId }, data: { containerStatus: "error", lastContainerAt: new Date(), containerError: message } });
+        });
       }
     })();
   }
@@ -140,22 +185,23 @@ export class FargateDriver implements EnvComputeDriver {
     );
   }
 
-  private async startBg(envId: string): Promise<void> {
+  private async startBg(envId: string, generation?: number, grant?: ManagedFargateGrant): Promise<void> {
     this.logBuffer.clear(envId);
     const log = (line: string) => this.logBuffer.push(envId, line);
+    let launchIntentId: string | undefined;
     try {
       const env = await this.prisma.client.env.findUnique({
         where: { id: envId },
-        select: { workspaceId: true, routingBaseDomain: true },
+        select: { workspaceId: true, routingBaseDomain: true, fargateDestination: true },
       });
       if (!env) throw new Error("Environment not found");
-      const conn = await this.connections.getVerified(env.workspaceId);
+      if (env.fargateDestination === "managed" && (!grant || !this.lifecycle.enabled)) throw new Error("Managed launch requires durable admission");
+      const conn = await this.connections.forEnvironment(envId);
 
       log(`[fargate] resolving compose file…\n`);
       const ctx = await this.docker.getEnvironmentCompose(envId);
       if ("error" in ctx) {
-        await this.fail(envId, ctx.error);
-        return;
+        throw new Error(ctx.error);
       }
       const composeYaml = await readFile(ctx.composeFile, "utf-8");
       const dotEnv = await this.readDotEnv(ctx.envDir);
@@ -184,6 +230,7 @@ export class FargateDriver implements EnvComputeDriver {
         taskRoleArn: conn.taskRoleArn!,
         repoNames,
       });
+      bindManagedFargateResources(probe.taskDefinition, grant);
       const volumeNames = (probe.taskDefinition.volumes ?? [])
         .map((v) => v.name)
         .filter((n): n is string => !!n);
@@ -256,6 +303,7 @@ export class FargateDriver implements EnvComputeDriver {
         volumeAccessPoints,
         repoNames,
       });
+      bindManagedFargateResources(translated.taskDefinition, grant);
       for (const note of translated.notes) log(`[fargate] note: ${note}\n`);
 
       // Repo volumes are declared here rather than by the translator: it is
@@ -300,6 +348,8 @@ export class FargateDriver implements EnvComputeDriver {
         conn.fileSystemId,
         workspaceAccessPointId
       );
+      // Include platform sidecars in the approved task's aggregate resource checks.
+      bindManagedFargateResources(translated.taskDefinition, grant);
 
       const { ecs } = this.clients(conn);
       const registered = await ecs.send(
@@ -310,8 +360,7 @@ export class FargateDriver implements EnvComputeDriver {
       log(`[fargate] task definition ${taskDefArn.split("/").pop()}\n`);
 
       const subnets = JSON.parse(conn.subnetIds!) as string[];
-      const run = await ecs.send(
-        new RunTaskCommand({
+      const runInput: RunTaskCommandInput = {
           cluster: conn.clusterArn!,
           taskDefinition: taskDefArn,
           count: 1,
@@ -321,8 +370,8 @@ export class FargateDriver implements EnvComputeDriver {
           networkConfiguration: {
             awsvpcConfiguration: {
               subnets,
-              securityGroups: [conn.securityGroupId!],
-              assignPublicIp: "ENABLED",
+              securityGroups: [conn.securityGroupId!, ...(conn.destination === "managed" ? conn.additionalSecurityGroupIds ?? [] : [])],
+              assignPublicIp: conn.assignPublicIp ?? "ENABLED",
             },
           },
           tags: [
@@ -330,15 +379,29 @@ export class FargateDriver implements EnvComputeDriver {
             // Which control plane owns this task. The reaper refuses to stop
             // a task tagged for a different deployment — see deployment-id.ts.
             { key: DEPLOYMENT_TAG_KEY, value: deploymentId() },
+            { key: "withvibe-workspace", value: env.workspaceId },
+            { key: "withvibe-destination", value: conn.destination },
+            ...(conn.operatorConfigId ? [{ key: "withvibe-managed-config", value: conn.operatorConfigId }] : []),
           ],
-        })
-      );
+      };
+      if (this.lifecycle.enabled) launchIntentId = await this.lifecycle.journal.prepare({
+            envId, workspaceId: env.workspaceId, deploymentId: deploymentId(), destination: conn.destination,
+            region: conn.region!, clusterArn: conn.clusterArn!, roleArn: conn.roleArn!, externalId: conn.externalId,
+          }, runInput, bridgeCert, generation!, grant?.reservationId, grant ? { cpu: Number(translated.taskDefinition.cpu), memoryMiB: Number(translated.taskDefinition.memory) } : undefined);
+      const run = launchIntentId
+        ? await this.lifecycle.journal.submit(launchIntentId)
+        : await ecs.send(new RunTaskCommand(runInput));
       const failure = run.failures?.[0];
       if (failure) {
         throw new Error(`RunTask failed: ${failure.reason} ${failure.detail ?? ""}`);
       }
       const taskArn = run.tasks?.[0]?.taskArn;
       if (!taskArn) throw new Error("RunTask returned no task");
+      if (launchIntentId && await this.lifecycle.journal.isCancelled(launchIntentId)) {
+        await ecs.send(new StopTaskCommand({ cluster: conn.clusterArn!, task: taskArn, reason: "withvibe: launch cancelled by lifecycle action" }));
+        return;
+      }
+      await this.observeTask(conn, run.tasks![0]);
       await this.prisma.client.env.update({
         where: { id: envId },
         data: { fargateTaskArn: taskArn, fargateBridgeCert: bridgeCert },
@@ -349,6 +412,10 @@ export class FargateDriver implements EnvComputeDriver {
       const deadline = Date.now() + START_TIMEOUT_MS;
       let lastStatus = "";
       while (Date.now() < deadline) {
+        if (launchIntentId && await this.lifecycle.journal.isCancelled(launchIntentId)) {
+          await ecs.send(new StopTaskCommand({ cluster: conn.clusterArn!, task: taskArn, reason: "withvibe: launch cancelled by lifecycle action" }));
+          return;
+        }
         const task = await this.describeTask(conn, taskArn);
         const status = task?.lastStatus ?? "UNKNOWN";
         if (status !== lastStatus) {
@@ -357,6 +424,10 @@ export class FargateDriver implements EnvComputeDriver {
         }
         if (status === "RUNNING") {
           const publicIp = await this.resolvePublicIp(conn, task!);
+          if (launchIntentId && await this.lifecycle.journal.isCancelled(launchIntentId)) {
+            await ecs.send(new StopTaskCommand({ cluster: conn.clusterArn!, task: taskArn, reason: "withvibe: launch cancelled before readiness" }));
+            return;
+          }
           await this.prisma.client.env.update({
             where: { id: envId },
             data: { fargatePublicIp: publicIp },
@@ -392,7 +463,13 @@ export class FargateDriver implements EnvComputeDriver {
           // trying and still deliberately non-fatal.
           if (!clonesInTask) await this.sandboxRepos.bootstrap(envId, log);
 
-          await this.setStatus(envId, "running", { error: null });
+          if (launchIntentId) {
+            if (!await this.lifecycle.journal.publishRunning(launchIntentId)) {
+              await this.traefik.removeEnvRoutes(envId);
+              await ecs.send(new StopTaskCommand({ cluster: conn.clusterArn!, task: taskArn, reason: "withvibe: lifecycle changed during readiness" }));
+              return;
+            }
+          } else await this.setStatus(envId, "running", { error: null });
           log(`[fargate] env is running\n`);
           return;
         }
@@ -409,6 +486,12 @@ export class FargateDriver implements EnvComputeDriver {
         `task did not reach RUNNING within ${Math.round(START_TIMEOUT_MS / 60000)} minutes`
       );
     } catch (err) {
+      if (err instanceof ActiveLaunchConflict || err instanceof LaunchCancelled || (launchIntentId && await this.lifecycle.journal.isCancelled(launchIntentId))) {
+        // Another API replica won the unique launch slot. Do not mark the
+        // winning env errored (the reaper would stop its valid task).
+        log(`[fargate] ${this.errMsg(err)}\n`);
+        return;
+      }
       const msg =
         err instanceof ComposeTranslateError
           ? err.message
@@ -416,21 +499,29 @@ export class FargateDriver implements EnvComputeDriver {
       // Never leave a route pointing at a task that failed to come up.
       await this.traefik.removeEnvRoutes(envId);
       await this.fail(envId, msg);
+    } finally {
+      if (grant && !launchIntentId) await this.managedAdmission?.cancelBeforeLaunch({ reservationId: grant.reservationId });
     }
   }
 
   private async stopBg(
     envId: string,
-    opts: { silent?: boolean; purgeVolumes?: boolean } = {}
+    opts: { silent?: boolean; purgeVolumes?: boolean; waitForTermination?: boolean } = {}
   ): Promise<void> {
     const log = (line: string) => this.logBuffer.push(envId, line);
+    let originalTaskArn: string | null | undefined;
+    let originalGeneration: number | undefined;
+    let originalStatus: string | undefined;
     try {
       const env = await this.prisma.client.env.findUnique({
         where: { id: envId },
-        select: { workspaceId: true, fargateTaskArn: true },
+        select: { workspaceId: true, fargateTaskArn: true, containerStatus: true },
       });
+      originalTaskArn = env?.fargateTaskArn;
+      originalStatus = env?.containerStatus;
+      if (this.lifecycle.enabled) originalGeneration = (await this.prisma.client.computeEnvLifecycle.findUnique({ where: { envId } }))?.generation;
       if (env?.fargateTaskArn) {
-        const conn = await this.connections.getVerified(env.workspaceId);
+        const conn = await this.connections.forEnvironment(envId);
         const { ecs } = this.clients(conn);
         log(`[fargate] stopping task ${env.fargateTaskArn.split("/").pop()}\n`);
         await ecs
@@ -442,41 +533,68 @@ export class FargateDriver implements EnvComputeDriver {
             })
           )
           .catch((err) => {
+            if (opts.waitForTermination) throw err;
             // Already stopped / gone is fine.
             this.logger.warn(`[fargate] StopTask(${envId}): ${this.errMsg(err)}`);
           });
-      }
-      if (opts.purgeVolumes && env) {
-        try {
-          const conn = await this.connections.getVerified(env.workspaceId);
-          const n = await this.efs.deleteForEnv(conn, envId);
-          if (n > 0) log(`[fargate] removed ${n} persistent volume(s)\n`);
-        } catch (err) {
-          // Never let storage cleanup block a delete; the env row going away
-          // matters more than a leftover directory.
-          this.logger.warn(
-            `[fargate] purge volumes for ${envId}: ${this.errMsg(err)}`
-          );
+        if (opts.waitForTermination) {
+          const deadline = Date.now() + START_TIMEOUT_MS;
+          let confirmed = false;
+          while (Date.now() < deadline) {
+            const task = await this.describeTask(conn, env.fargateTaskArn);
+            if (task?.stoppedAt) { confirmed = true; break; }
+            await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+          }
+          if (!confirmed) throw new Error("Rebuild awaits authoritative AWS termination; existing launch retained for reconciliation");
         }
       }
-
-      // Drop the Traefik route; serviceUrls stay (the hostnames are stable
-      // and come back alive on the next start).
-      await this.traefik.removeEnvRoutes(envId);
-      await this.prisma.client.env.update({
-        where: { id: envId },
-        data: {
-          fargateTaskArn: null,
-          fargatePublicIp: null,
-          fargateBridgeCert: null,
-        },
-      });
-      if (!opts.silent) {
-        await this.setStatus(envId, "stopped", { error: null });
+      // Cleanup shares beginStart's Env row lock. Recheck task identity and
+      // lifecycle generation after AWS confirmation so an old stop cannot erase
+      // a new task or a newer launch which has not published its pointer yet.
+      const cleaned = await this.prisma.client.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Env" WHERE "id" = ${envId} FOR UPDATE`;
+        const current = await tx.env.findUnique({ where: { id: envId } });
+        if (!current || originalTaskArn === undefined || current.fargateTaskArn !== originalTaskArn || current.containerStatus !== originalStatus) return false;
+        if (this.lifecycle.enabled && (await tx.computeEnvLifecycle.findUnique({ where: { envId } }))?.generation !== originalGeneration) return false;
+        if (opts.purgeVolumes && env) {
+          try {
+            const conn = await this.connections.forEnvironment(envId);
+            const n = await this.efs.deleteForEnv(conn, envId);
+            if (n > 0) log(`[fargate] removed ${n} persistent volume(s)\n`);
+          } catch (err) {
+            // Never let storage cleanup block a delete; retain leftover data for review.
+            this.logger.warn(`[fargate] purge volumes for ${envId}: ${this.errMsg(err)}`);
+          }
+        }
+        // serviceUrls remain stable and return on the next start.
+        await this.traefik.removeEnvRoutes(envId);
+        await tx.env.update({
+          where: { id: envId },
+          data: {
+            fargateTaskArn: null, fargatePublicIp: null, fargateBridgeCert: null,
+            ...(!opts.silent ? { containerStatus: "stopped", lastContainerAt: new Date(), containerError: null } : {}),
+          },
+        });
+        return true;
+      }, { timeout: opts.purgeVolumes ? 60_000 : 15_000 });
+      if (cleaned && !opts.silent) {
         log(`[fargate] stopped\n`);
       }
+      if (!cleaned && opts.silent) throw new LaunchCancelled("Rebuild stop was superseded by a newer lifecycle action");
     } catch (err) {
-      await this.fail(envId, `stop failed: ${this.errMsg(err)}`);
+      // Error reporting must obey the same identity/generation guard: a late
+      // failure of an old stop cannot flip a replacement task to error.
+      await this.prisma.client.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Env" WHERE "id" = ${envId} FOR UPDATE`;
+        const current = await tx.env.findUnique({ where: { id: envId } });
+        if (!current || originalTaskArn === undefined || current.fargateTaskArn !== originalTaskArn || current.containerStatus !== originalStatus) return;
+        if (this.lifecycle.enabled && (await tx.computeEnvLifecycle.findUnique({ where: { envId } }))?.generation !== originalGeneration) return;
+        const message = `stop failed: ${this.errMsg(err)}`;
+        this.logger.error(`[fargate] env ${envId}: ${message}`);
+        log(`[fargate] ERROR: ${message}\n`);
+        await tx.env.update({ where: { id: envId }, data: { containerStatus: "error", lastContainerAt: new Date(), containerError: message } });
+      });
+      if (opts.waitForTermination) throw err;
     }
   }
 
@@ -489,7 +607,7 @@ export class FargateDriver implements EnvComputeDriver {
         select: { workspaceId: true, fargateTaskArn: true },
       });
       if (!env?.fargateTaskArn) return { containers: [], serviceReady: false };
-      const conn = await this.connections.getVerified(env.workspaceId);
+      const conn = await this.connections.forEnvironment(envId);
       const task = await this.describeTask(conn, env.fargateTaskArn);
       if (!task) return { containers: [], serviceReady: false };
       const containers = (task.containers ?? []).map((c) => ({
@@ -527,8 +645,9 @@ export class FargateDriver implements EnvComputeDriver {
       return { ok: false, error: "Environment not found", knownServices: [] };
     }
     try {
-      const conn = await this.connections.getVerified(env.workspaceId);
+      const conn = await this.connections.forEnvironment(envId);
       const { logs } = this.clients(conn);
+      if (conn.destination === "managed" && !env.fargateTaskArn) return { ok: false, error: "No current managed task logs are available", knownServices: [] };
       // awslogs stream: <prefix>/<container>/<taskId>. Find this service's
       // streams (newest first) — covers the current task and recent ones.
       const streams = await logs.send(
@@ -553,9 +672,10 @@ export class FargateDriver implements EnvComputeDriver {
       const taskId = env.fargateTaskArn?.split("/").pop();
       const stream =
         candidates.find((s) => taskId && s.logStreamName?.endsWith(taskId)) ??
-        candidates
+        (conn.destination === "managed" ? undefined : candidates
           .slice()
-          .sort((a, b) => (b.lastEventTimestamp ?? 0) - (a.lastEventTimestamp ?? 0))[0];
+          .sort((a, b) => (b.lastEventTimestamp ?? 0) - (a.lastEventTimestamp ?? 0))[0]);
+      if (!stream) return { ok: false, error: "No logs found for this managed task", knownServices: [] };
       const events = await logs.send(
         new GetLogEventsCommand({
           logGroupName: conn.logGroupName!,
@@ -591,14 +711,15 @@ export class FargateDriver implements EnvComputeDriver {
       select: { workspaceId: true, fargateTaskArn: true },
     });
     if (!env) return { error: "Environment not found" };
-    let conn: AwsComputeConnection;
+    let conn: FargateResolvedConnection;
     try {
-      conn = await this.connections.getVerified(env.workspaceId);
+      conn = await this.connections.forEnvironment(envId);
     } catch (err) {
       return { error: this.errMsg(err) };
     }
     const { logs } = this.clients(conn);
     const taskId = env.fargateTaskArn?.split("/").pop();
+    if (conn.destination === "managed" && !taskId) return { error: "No running managed task for log streaming" };
     // Poll FilterLogEvents across the whole group (stream prefix "env")
     // scoped to this task's streams, advancing a time cursor. CloudWatch has
     // no push tail; 3s polling is indistinguishable from `logs -f` in the UI.
@@ -660,7 +781,7 @@ export class FargateDriver implements EnvComputeDriver {
       select: { workspaceId: true, fargateTaskArn: true },
     });
     if (!env?.fargateTaskArn) return null;
-    const conn = await this.connections.getVerified(env.workspaceId);
+    const conn = await this.connections.forEnvironment(envId);
     const task = await this.describeTask(conn, env.fargateTaskArn);
     if (!task || task.lastStatus !== "RUNNING") return null;
     const container = (task.containers ?? []).find(
@@ -1000,7 +1121,7 @@ export class FargateDriver implements EnvComputeDriver {
     return cert;
   }
 
-  private clients(conn: AwsComputeConnection) {
+  private clients(conn: FargateResolvedConnection) {
     return this.aws.clientsFor({
       roleArn: conn.roleArn!,
       externalId: conn.externalId,
@@ -1019,19 +1140,69 @@ export class FargateDriver implements EnvComputeDriver {
   }
 
   private async describeTask(
-    conn: AwsComputeConnection,
+    conn: FargateResolvedConnection,
     taskArn: string
   ): Promise<Task | null> {
     const { ecs } = this.clients(conn);
     const res = await ecs.send(
-      new DescribeTasksCommand({ cluster: conn.clusterArn!, tasks: [taskArn] })
+      new DescribeTasksCommand({
+        cluster: conn.clusterArn!, tasks: [taskArn],
+        ...(this.runtime.enabled ? { include: ["TAGS" as const] } : {}),
+      })
     );
-    return res.tasks?.[0] ?? null;
+    const task = res.tasks?.[0] ?? null;
+    if (task) await this.observeTask(conn, task);
+    return task;
+  }
+
+  private async assertDestination(envId: string): Promise<void> {
+    const env = await this.prisma.client.env.findUniqueOrThrow({
+      where: { id: envId }, select: { fargateDestination: true },
+    });
+    if (env.fargateDestination === "byoc") return;
+    if (env.fargateDestination !== "managed" || !this.managedAdmission || !this.lifecycle.enabled) throw new BadRequestException("Managed compute is unavailable; Cloud admission and reliable lifecycle are required");
+  }
+
+  private async admitManaged(envId: string, operation: "start" | "rebuild"): Promise<ManagedFargateGrant | undefined> {
+    const env = await this.prisma.client.env.findUniqueOrThrow({ where: { id: envId }, select: { fargateDestination: true } });
+    if (env.fargateDestination === "byoc") return undefined;
+    if (!this.managedAdmission || !this.lifecycle.enabled) throw new BadRequestException("Managed admission unavailable");
+    return this.managedAdmission.admit({ envId, operation });
+  }
+
+  private async preflightManaged(envId: string, operation: "start" | "rebuild") {
+    const env = await this.prisma.client.env.findUniqueOrThrow({ where: { id: envId }, select: { fargateDestination: true } });
+    if (env.fargateDestination === "byoc") return;
+    if (!this.managedAdmission || !this.lifecycle.enabled) throw new BadRequestException("Managed admission unavailable");
+    await this.managedAdmission.preflight({ envId, operation });
+  }
+
+  private async assertNoActiveLaunch(envId: string): Promise<void> {
+    if (this.lifecycle.enabled && await this.lifecycle.journal.hasActiveLaunch(envId)) {
+      throw new BadRequestException("A launch is still active or unresolved. Stop and wait for confirmed AWS termination before starting or rebuilding.");
+    }
+  }
+
+  private async observeTask(conn: FargateResolvedConnection, task: Task): Promise<void> {
+    if (!this.runtime.enabled || !task.startedBy?.startsWith("wv-")) return;
+    if (task.tags?.find((tag) => tag.key === DEPLOYMENT_TAG_KEY)?.value !== deploymentId()) return;
+    if (!taskBelongsToConnection(task, conn)) throw new Error("Task destination or tenant identity mismatch");
+    // Diagnostics cannot break the existing BYOC lifecycle. Managed admission
+    // must require durable writes before enabling paid execution in the future.
+    const identity = {
+      envId: task.startedBy.slice(3), workspaceId: conn.workspaceId,
+      deploymentId: deploymentId(), destination: conn.destination, region: conn.region!,
+      clusterArn: conn.clusterArn!, roleArn: conn.roleArn!, externalId: conn.externalId,
+    };
+    await (this.lifecycle.enabled
+      ? this.lifecycle.journal.observeProviderTask(identity, task)
+      : this.runtime.observe(identity, task)
+    ).catch((err) => { if (conn.destination === "managed") throw err; this.logger.error(`[runtime] observation failed: ${this.errMsg(err)}`); });
   }
 
   /** The task ENI's public IP — what Traefik proxies to in Phase 2. */
   private async resolvePublicIp(
-    conn: AwsComputeConnection,
+    conn: FargateResolvedConnection,
     task: Task
   ): Promise<string | null> {
     const eniId = task.attachments
@@ -1051,7 +1222,7 @@ export class FargateDriver implements EnvComputeDriver {
   }
 
   private async taskStreams(
-    conn: AwsComputeConnection,
+    conn: FargateResolvedConnection,
     taskId: string
   ): Promise<string[]> {
     const { logs } = this.clients(conn);

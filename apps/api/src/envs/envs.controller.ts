@@ -43,6 +43,8 @@ export class EnvsController {
       templateVars?: unknown;
       qaBrowserMode?: unknown;
       computeTarget?: unknown;
+      fargateDestination?: unknown;
+      managedSizeId?: unknown;
       serviceSpec?: unknown;
     }
   ) {

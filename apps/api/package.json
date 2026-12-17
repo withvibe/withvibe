@@ -27,7 +27,11 @@
     "check:anthropic-key": "ts-node -r tsconfig-paths/register src/common/anthropic-key.check.ts",
     "check:runtime": "ts-node -r tsconfig-paths/register src/compute/runtime/runtime.check.ts",
     "check:lifecycle": "ts-node -r tsconfig-paths/register src/compute/runtime/lifecycle.check.ts",
-    "check:lifecycle-probe": "DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/fixture ts-node -r tsconfig-paths/register src/compute/runtime/lifecycle-probe.check.ts"
+    "check:lifecycle-probe": "DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/fixture ts-node -r tsconfig-paths/register src/compute/runtime/lifecycle-probe.check.ts",
+    "check:managed-fargate": "DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/fixture ts-node -r tsconfig-paths/register src/compute/fargate/managed-fargate.check.ts",
+    "check:fargate-admission": "DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/fixture ts-node -r tsconfig-paths/register src/compute/fargate/fargate-admission.check.ts",
+    "check:fargate-stop-race": "DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/fixture ts-node -r tsconfig-paths/register src/compute/fargate/fargate-stop-race.check.ts",
+    "check:fargate-rebuild-race": "DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:1/fixture ts-node -r tsconfig-paths/register src/compute/fargate/fargate-rebuild-race.check.ts"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.2.114",

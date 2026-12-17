@@ -8,6 +8,7 @@ import {
 import type { AwsComputeConnectionModel as AwsComputeConnection } from "@withvibe/db";
 import { AwsClientsService } from "./aws-clients.service";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
+import { createHash } from "node:crypto";
 
 /**
  * Persistent storage for Fargate environments.
@@ -66,6 +67,9 @@ export class EfsStorageService {
     const created = await efs.send(
       new CreateAccessPointCommand({
         FileSystemId: conn.fileSystemId,
+        // Concurrent admitted starts/retries may both miss the tag lookup.
+        // Provider idempotency protects persistence before the unique launch intent is prepared.
+        ClientToken: createHash("sha256").update(JSON.stringify([conn.fileSystemId, envId, volume, rootPath])).digest("hex"),
         // Tags are the lookup key — see findAccessPoint.
         Tags: [
           { Key: "withvibe-env", Value: envId },

@@ -34,12 +34,16 @@ import { SlackModule } from "./slack/slack.module";
 import { PluginsModule } from "./plugins/plugins.module";
 import { AllExceptionsFilter } from "./common/all-exceptions.filter";
 import { SessionRotationInterceptor } from "./auth/session-rotation.interceptor";
+import { cloudTestImports } from "./common/cloud-test-composition";
 import { RequestContextInterceptor } from "./common/request-context.interceptor";
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      // The isolated local product runner supplies its own complete env and
+      // fresh DB; never accidentally import a developer's existing DB/config.
+      ignoreEnvFile: process.env.WITHVIBE_ISOLATED_DEV === "true",
       envFilePath: [".env", ".env.local"],
     }),
     // Structured logging via pino. Every log line is JSON in prod (grep-able
@@ -121,6 +125,7 @@ import { RequestContextInterceptor } from "./common/request-context.interceptor"
     RunnerModule,
     SlackModule,
     PluginsModule,
+    ...cloudTestImports(),
   ],
   controllers: [HealthController],
   providers: [

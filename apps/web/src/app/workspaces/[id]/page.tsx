@@ -17,6 +17,7 @@ import {
 import { useActiveRuns } from "./_active-runs";
 import { useDemoMode } from "./_demo-mode";
 import { DemoOnboarding } from "./_demo-onboarding";
+import { EnvironmentComputeUsage } from "./_managed-compute";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -66,6 +67,8 @@ type Environment = {
   title: string;
   description: string | null;
   containerStatus: ContainerStatus;
+  computeTarget?: "local" | "fargate";
+  fargateDestination?: "byoc" | "managed";
   containerPorts: Record<string, number> | null;
   serviceUrls: Record<string, string> | null;
   lastContainerAt: string | null;
@@ -435,6 +438,10 @@ function EnvRow({
             )}
           </div>
         </Link>
+        {env.computeTarget === "fargate" && <div className="mt-2 ml-11 space-y-1">
+          <p className="text-xs text-muted-foreground">{env.fargateDestination === "managed" ? "WithVibe managed AWS" : "Customer AWS (BYOC) — compute paid directly to AWS"}</p>
+          <EnvironmentComputeUsage workspaceId={workspaceId} envId={env.id} />
+        </div>}
       </TableCell>
       <TableCell className="text-sm text-muted-foreground">
         <span className="line-clamp-1">

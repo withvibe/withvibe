@@ -20,6 +20,8 @@ import {
 } from "@/components/ui/select";
 import { RoutingModeFields, type RoutingMode } from "@/components/routing-mode-fields";
 import { BranchCombobox } from "@/components/branch-combobox";
+import { useManagedOptions } from "../../_managed-compute";
+import { formatBillingMoney } from "@/lib/billing-display";
 import { Loader2, X } from "lucide-react";
 import { IdeShell } from "@/components/ide-shell";
 import {
@@ -95,7 +97,7 @@ const COMPUTE_TARGET_CHOICES: {
   {
     id: "fargate",
     label: "AWS Fargate",
-    hint: "Isolated ECS task in the connected AWS account. Images-only compose; needs a verified AWS connection in Settings.",
+    hint: "Isolated ECS task. Choose operator-managed or customer AWS below. Images-only compose and subdomain routing are required.",
     available: true,
   },
 ];
@@ -123,7 +125,7 @@ export default function NewEnvironmentPage(
   const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
   const [templateId, setTemplateId] = useState<string | null>(null);
   const [templateVars, setTemplateVars] = useState<Record<string, string>>({});
-  const [routingMode, setRoutingMode] = useState<RoutingMode>("port");
+  const [requestedRoutingMode, setRoutingMode] = useState<RoutingMode>("port");
   const [routingBaseDomain, setRoutingBaseDomain] = useState("");
   const [qaBrowserMode, setQaBrowserMode] = useState<
     "sidecar" | "user_browser"
@@ -131,7 +133,13 @@ export default function NewEnvironmentPage(
   // Where this env will run. Seeded from the workspace default below; the
   // user can override per env. Unlike routing/QA mode this is not a template
   // property — the same template can be materialized on either target.
-  const [computeTarget, setComputeTarget] = useState<ComputeTarget>("local");
+  const [requestedComputeTarget, setComputeTarget] = useState<ComputeTarget>("local");
+  const [fargateDestination, setFargateDestination] = useState<"byoc" | "managed">("byoc");
+  const [managedSizeId, setManagedSizeId] = useState("");
+  const { options: managedOptions, failed: managedOptionsFailed } = useManagedOptions(id);
+  const computeTarget = managedOptions?.localAllowed === false ? "fargate" : requestedComputeTarget;
+  const routingMode = computeTarget === "fargate" && !templateId ? "subdomain" : requestedRoutingMode;
+  const managedSelectionValid = Boolean(managedOptions?.ready && managedOptions.sizes.some(size => size.sizeId === managedSizeId));
   const [activeSection, setActiveSection] = useState<SectionKey>("basics");
 
   useEffect(() => {
@@ -342,12 +350,22 @@ export default function NewEnvironmentPage(
     templateId && activeSection === "advanced" ? "basics" : activeSection;
 
   const canSubmit =
+    (computeTarget !== "fargate" || routingMode === "subdomain") &&
+    (computeTarget !== "fargate" || fargateDestination !== "managed" || managedSelectionValid) &&
     title.trim().length > 0 &&
     (templateOwnsRepos || selectedRepoIds.size > 0) &&
     (routingMode !== "subdomain" || routingBaseDomain.trim().length > 0);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (computeTarget === "fargate" && routingMode !== "subdomain") {
+      setError("AWS Fargate requires subdomain routing. Choose a template configured for subdomain routing.");
+      return;
+    }
+    if (computeTarget === "fargate" && fargateDestination === "managed" && !managedSelectionValid) {
+      setError("Managed compute is not ready or an approved size and rate have not been selected.");
+      return;
+    }
     // Demo mode: let visitors explore the whole create flow, but block the
     // actual save (the API also rejects it). Surfaces the capability without
     // letting anonymous visitors spin up arbitrary environments.
@@ -391,6 +409,7 @@ export default function NewEnvironmentPage(
         templateVars: templateId ? scrubbedVars : undefined,
         qaBrowserMode,
         computeTarget,
+        ...(computeTarget === "fargate" ? { fargateDestination, ...(fargateDestination === "managed" ? { managedSizeId } : {}) } : {}),
         ...(templateId
           ? {}
           : {
@@ -537,7 +556,30 @@ export default function NewEnvironmentPage(
                 qaBrowserMode={qaBrowserMode}
                 setQaBrowserMode={setQaBrowserMode}
                 computeTarget={computeTarget}
-                setComputeTarget={setComputeTarget}
+                setComputeTarget={target => {
+                  setComputeTarget(target);
+                  if (target === "fargate" && !selectedTemplate) setRoutingMode("subdomain");
+                }}
+                localAllowed={managedOptions?.localAllowed !== false}
+                destinationControl={computeTarget === "fargate" ? <fieldset className="space-y-3 rounded-md border border-border/60 bg-card/30 p-4">
+                  <legend className="px-1 font-mono text-sm">AWS execution destination</legend>
+                  <p className="text-xs text-muted-foreground">Fixed after creation. Each environment can use a different destination.</p>
+                  <label className="flex gap-2 text-sm"><input type="radio" name="fargate-destination" checked={fargateDestination === "byoc"} onChange={() => setFargateDestination("byoc")} />Customer AWS (BYOC)</label>
+                  <p className="text-xs text-muted-foreground">Your connected AWS account pays AWS directly. WithVibe compute charge is zero; platform subscription is separate.</p>
+                  {(managedOptions || managedOptionsFailed) && <>
+                    <label className="flex gap-2 text-sm"><input type="radio" name="fargate-destination" checked={fargateDestination === "managed"} onChange={() => setFargateDestination("managed")} />WithVibe-managed AWS{managedOptions?.ready ? "" : " — starts blocked"}</label>
+                    {!managedOptions?.ready && <p role="status" className="text-xs text-amber-500">{managedOptions?.reasons.length ? managedOptions.reasons.map(reason => reason.replaceAll("_", " ")).join(" · ") : "Managed configuration or approved pricing is unavailable."}</p>}
+                    {fargateDestination === "managed" && <>
+                      {managedOptions?.internalTest && <p className="text-xs text-amber-500">Operator-scoped internal test; no real customer charges.</p>}
+                      <label className="block text-xs">Approved size and rate<select className="mt-2 block w-full rounded-md border border-border bg-background p-2" value={managedSizeId} onChange={event => setManagedSizeId(event.target.value)} disabled={!managedOptions?.ready}>
+                        <option value="">{managedOptions?.sizes.length ? "Select a size" : "No approved sizes / rates configured"}</option>
+                        {managedOptions?.sizes.map(size => <option key={size.sizeId} value={size.sizeId}>{size.sizeId} · {size.cpu / 1024} vCPU · {size.memoryMiB} MiB · {formatBillingMoney(size.microMinorPerMinute, size.currency)} / min</option>)}
+                      </select></label>
+                      <p className="text-xs text-muted-foreground">Runtime estimates use provider-confirmed running time, including while your browser is closed. Late events can change estimates. Customer compute billing remains disabled during the internal test. Your AI key is separate.</p>
+                      <p className="text-xs text-muted-foreground">Storage: {managedOptions?.storagePolicy ?? "Not configured; persistence and storage allowance are unconfirmed."}</p>
+                    </>}
+                  </>}
+                </fieldset> : null}
                 routingMode={routingMode}
                 routingBaseDomain={routingBaseDomain}
                 onRoutingChange={({ routingMode: m, routingBaseDomain: b }) => {
@@ -901,6 +943,8 @@ function RuntimeSection({
   setQaBrowserMode,
   computeTarget,
   setComputeTarget,
+  destinationControl,
+  localAllowed,
   routingMode,
   routingBaseDomain,
   onRoutingChange,
@@ -910,6 +954,8 @@ function RuntimeSection({
   setQaBrowserMode: (v: "sidecar" | "user_browser") => void;
   computeTarget: ComputeTarget;
   setComputeTarget: (v: ComputeTarget) => void;
+  destinationControl: React.ReactNode;
+  localAllowed: boolean;
   routingMode: RoutingMode;
   routingBaseDomain: string;
   onRoutingChange: (next: {
@@ -937,7 +983,7 @@ function RuntimeSection({
               <label
                 key={opt.id}
                 className={`flex items-start gap-3 text-xs ${
-                  opt.available
+                  opt.available && (opt.id !== "local" || localAllowed)
                     ? "cursor-pointer"
                     : "cursor-not-allowed opacity-60"
                 }`}
@@ -948,7 +994,7 @@ function RuntimeSection({
                   value={opt.id}
                   checked={computeTarget === opt.id}
                   onChange={() => setComputeTarget(opt.id)}
-                  disabled={!opt.available}
+                  disabled={!opt.available || (opt.id === "local" && !localAllowed)}
                   className="mt-0.5"
                 />
                 <span>
@@ -958,12 +1004,14 @@ function RuntimeSection({
                   )}
                   <span className="block text-muted-foreground mt-0.5">
                     {opt.hint}
+                    {opt.id === "local" && !localAllowed && " Local compute is not allowed for this workspace."}
                   </span>
                 </span>
               </label>
             ))}
           </div>
         </div>
+        {destinationControl}
         <div className="space-y-3 rounded-md border border-border/60 bg-card/30 p-4">
           <div>
             <Label className="font-mono text-sm">QA browser</Label>
@@ -1034,12 +1082,14 @@ function RuntimeSection({
             routingBaseDomain={routingBaseDomain}
             onChange={onRoutingChange}
             disabled={hasTemplate}
+            portDisabled={computeTarget === "fargate"}
             disabledReason={
               hasTemplate
                 ? "Set by the selected template — can't be changed per-env."
                 : undefined
             }
           />
+          {computeTarget === "fargate" && hasTemplate && routingMode !== "subdomain" && <p role="alert" className="text-xs text-amber-500">This template uses Port routing and cannot run on Fargate. Choose a template with Subdomain routing.</p>}
         </div>
       </div>
     </section>

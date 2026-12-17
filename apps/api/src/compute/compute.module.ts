@@ -14,6 +14,14 @@ import { EfsStorageService } from "./fargate/efs-storage.service";
 import { SandboxReposService } from "./fargate/sandbox-repos.service";
 import { FargateDriver } from "./fargate/fargate.driver";
 import { FargateReaperService } from "./fargate/fargate-reaper.service";
+import { ComputeRuntimeService } from "./runtime/compute-runtime.service";
+import { ComputeRuntimeController } from "./runtime/compute-runtime.controller";
+import { ReliableLifecycleService } from "./runtime/reliable-lifecycle.service";
+import { LifecycleRelayController } from "./runtime/lifecycle-relay.controller";
+import { FargateConnectionResolverService } from "./fargate/fargate-connection-resolver.service";
+import { ManagedComputeController } from "./managed-compute.controller";
+import { managedComputeProviders } from "../common/managed-compute-composition";
+import { MANAGED_FARGATE_ADMISSION } from "./fargate/managed-fargate-admission";
 
 /**
  * The compute-target seam: per-env driver resolution (local docker, Fargate)
@@ -25,12 +33,15 @@ import { FargateReaperService } from "./fargate/fargate-reaper.service";
 @Global()
 @Module({
   imports: [AuthModule, GitProxyModule],
-  controllers: [AwsConnectionController, FargatePublicController],
+  controllers: [AwsConnectionController, FargatePublicController, ComputeRuntimeController, LifecycleRelayController, ManagedComputeController],
   providers: [
     EnvLogBufferService,
+    ComputeRuntimeService,
+    ReliableLifecycleService,
     LocalDockerDriver,
     AwsClientsService,
     AwsConnectionService,
+    FargateConnectionResolverService,
     TraefikDynamicService,
     FargateExecService,
     EfsStorageService,
@@ -38,11 +49,14 @@ import { FargateReaperService } from "./fargate/fargate-reaper.service";
     FargateDriver,
     EnvComputeService,
     FargateReaperService,
+    ...managedComputeProviders(),
   ],
   exports: [
     EnvLogBufferService,
     EnvComputeService,
     AwsConnectionService,
+    FargateConnectionResolverService,
+    ...(process.env.CLOUD_MANAGED_COMPUTE_ENABLED === "true" ? [MANAGED_FARGATE_ADMISSION] : []),
     FargateExecService,
   ],
 })

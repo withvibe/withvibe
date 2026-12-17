@@ -20,6 +20,9 @@ import {
 } from "./fargate-reap-logic";
 import { DEPLOYMENT_TAG_KEY, deploymentId } from "./deployment-id";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
+import { ComputeRuntimeService } from "../runtime/compute-runtime.service";
+import { ReliableLifecycleService } from "../runtime/reliable-lifecycle.service";
+import { FargateConnectionResolverService, taskBelongsToConnection, type FargateResolvedConnection } from "./fargate-connection-resolver.service";
 
 /** Prefix FargateDriver stamps on RunTask's `startedBy`, followed by the env id. */
 const STARTED_BY_PREFIX = "wv-";
@@ -56,6 +59,7 @@ export class FargateReaperService
   implements OnApplicationBootstrap, OnModuleDestroy
 {
   private timer: NodeJS.Timeout | null = null;
+  private ticking = false;
 
   constructor(
     @InjectPinoLogger(FargateReaperService.name)
@@ -63,7 +67,10 @@ export class FargateReaperService
     private readonly prisma: PrismaService,
     private readonly compute: EnvComputeService,
     private readonly aws: AwsClientsService,
-    private readonly traefik: TraefikDynamicService
+    private readonly traefik: TraefikDynamicService,
+    private readonly runtime: ComputeRuntimeService,
+    private readonly lifecycle: ReliableLifecycleService,
+    private readonly connections: FargateConnectionResolverService
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -81,15 +88,21 @@ export class FargateReaperService
    * on a fresh picture rather than stopping envs AWS already forgot.
    */
   private async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
     try {
-      await this.reconcile();
-    } catch (err) {
-      this.logger.error(`[fargate-reaper] reconcile failed: ${msg(err)}`);
-    }
-    try {
-      await this.sweepIdle();
-    } catch (err) {
-      this.logger.error(`[fargate-reaper] idle sweep failed: ${msg(err)}`);
+      try {
+        await this.reconcile();
+      } catch (err) {
+        this.logger.error(`[fargate-reaper] reconcile failed: ${msg(err)}`);
+      }
+      try {
+        await this.sweepIdle();
+      } catch (err) {
+        this.logger.error(`[fargate-reaper] idle sweep failed: ${msg(err)}`);
+      }
+    } finally {
+      this.ticking = false;
     }
   }
 
@@ -112,9 +125,24 @@ export class FargateReaperService
    * Returns counts for logging/tests.
    */
   async reconcile(): Promise<{ orphansStopped: number; envsMarkedStopped: number }> {
-    const conns = await this.prisma.client.awsComputeConnection.findMany({
+    // Historical tasks must be reconciled even after stop cleared Env.taskArn,
+    // deletion removed the env, or the workspace disconnected its AWS account.
+    await this.reconcileRuntime().catch((err) => {
+      this.logger.error(`[runtime] reconciliation failed: ${msg(err)}`);
+    });
+    const customerConnections = await this.prisma.client.awsComputeConnection.findMany({
       where: { status: "ok" },
     });
+    const conns: FargateResolvedConnection[] = customerConnections.map((connection) => ({ ...connection, destination: "byoc" }));
+    const managedEnvs = await this.prisma.client.env.findMany({ where: { computeTarget: "fargate", fargateDestination: "managed" } });
+    const discovered = new Set<string>();
+    for (const env of managedEnvs) {
+      try {
+        const connection = await this.connections.forEnvironment(env.id);
+        const key = JSON.stringify([connection.workspaceId, connection.operatorConfigId, connection.clusterArn, connection.roleArn, connection.externalId]);
+        if (!discovered.has(key)) { conns.push(connection); discovered.add(key); }
+      } catch { this.logger.error(`[fargate-reaper] managed connection snapshot unavailable for env ${env.id}; retained for operator review`); }
+    }
     let orphansStopped = 0;
     let envsMarkedStopped = 0;
 
@@ -133,17 +161,18 @@ export class FargateReaperService
       }
 
       const envs = await this.prisma.client.env.findMany({
-        where: { workspaceId: conn.workspaceId, computeTarget: "fargate" },
+        where: { workspaceId: conn.workspaceId, computeTarget: "fargate", fargateDestination: conn.destination },
         select: {
           id: true,
           containerStatus: true,
           deletedAt: true,
           fargateTaskArn: true,
+          fargateManagedConnection: true,
         },
       });
       const { orphanEnvIds, ghostEnvIds, foreignEnvIds } = diffTasksVsEnvs({
         liveTasks: live,
-        envs,
+        envs: conn.destination === "managed" ? envs.filter((env) => (env.fargateManagedConnection as { configId?: string } | null)?.configId === conn.operatorConfigId) : envs,
         deploymentId: deploymentId(),
       });
       if (foreignEnvIds.length > 0) {
@@ -172,6 +201,11 @@ export class FargateReaperService
       // We say running, ECS doesn't → the task died (spot reclaim, crash,
       // manual stop in the AWS console). Tell the truth in the UI.
       for (const ghostId of ghostEnvIds) {
+        if (conn.destination === "managed") {
+          // ListTasks absence is not authoritative termination. Keep task pointer
+          // and durable launch until lifecycle events/DescribeTasks confirm stoppedAt.
+          continue;
+        }
         await this.prisma.client.env.update({
           where: { id: ghostId },
           data: {
@@ -209,6 +243,8 @@ export class FargateReaperService
     const candidates = await this.prisma.client.env.findMany({
       where: {
         computeTarget: "fargate",
+        // Managed stopping is governed by explicit Cloud reservation/build-draining policy.
+        fargateDestination: "byoc",
         containerStatus: "running",
         deletedAt: null,
       },
@@ -247,7 +283,7 @@ export class FargateReaperService
    * it stops, and PENDING tasks bill too, so both count as live.
    */
   private async liveTasksByEnv(
-    conn: AwsComputeConnection
+    conn: FargateResolvedConnection
   ): Promise<Map<string, LiveTask>> {
     const { ecs } = this.clients(conn);
     const arns: string[] = [];
@@ -281,8 +317,28 @@ export class FargateReaperService
         const startedBy = task.startedBy ?? "";
         // The client's own workloads share this cluster — never touch them.
         if (!startedBy.startsWith(STARTED_BY_PREFIX) || !task.taskArn) continue;
+        if (!taskBelongsToConnection(task, conn)) continue;
         const tag =
           task.tags?.find((t) => t.key === DEPLOYMENT_TAG_KEY)?.value ?? null;
+        if (this.runtime.enabled && tag === deploymentId()) {
+          const identity = {
+            envId: startedBy.slice(STARTED_BY_PREFIX.length),
+            workspaceId: conn.workspaceId, deploymentId: tag, destination: conn.destination,
+            region: conn.region!, clusterArn: conn.clusterArn!,
+            roleArn: conn.roleArn!, externalId: conn.externalId,
+          };
+          await (this.lifecycle.enabled
+            ? this.lifecycle.journal.observeProviderTask(identity, task)
+            : this.runtime.observe(identity, task)
+          ).catch((err) => this.logger.error(`[runtime] discovery failed: ${msg(err)}`));
+          if (this.lifecycle.enabled && await this.prisma.client.computeLaunchIntent.findFirst({
+            where: { taskArn: task.taskArn, deploymentId: tag, cancelRequestedAt: { not: null }, activeEnvId: { not: null } }, select: { id: true },
+          })) {
+            // Explicit user stop/rebuild won a race with an accepted launch.
+            // Stop compute only; never purge persistent data here.
+            await this.stopTask(conn, task.taskArn, "withvibe: durable user cancellation");
+          }
+        }
         out.set(startedBy.slice(STARTED_BY_PREFIX.length), {
           taskArn: task.taskArn,
           deploymentId: tag,
@@ -290,6 +346,47 @@ export class FargateReaperService
       }
     }
     return out;
+  }
+
+  /** Never infer termination from ListTasks absence or from a stop request. */
+  private async reconcileRuntime(): Promise<void> {
+    if (!this.runtime.enabled) return;
+    let cursor: string | undefined;
+    do {
+      const rows = await this.prisma.client.computeRuntimeObservation.findMany({
+        where: { deploymentId: deploymentId(), stoppedAt: null },
+        orderBy: { taskArn: "asc" }, take: 100,
+        ...(cursor ? { cursor: { taskArn: cursor }, skip: 1 } : {}),
+      });
+      for (const row of rows) {
+        try {
+          const { ecs } = this.aws.clientsFor({
+            roleArn: row.roleArn, externalId: row.externalId, region: row.region,
+          });
+          const result = await ecs.send(new DescribeTasksCommand({
+            cluster: row.clusterArn, tasks: [row.taskArn], include: ["TAGS"],
+          }));
+          const task = result.tasks?.find((t) => t.taskArn === row.taskArn);
+          if (!task) {
+            // ECS retention expired or eventual consistency: retain the open
+            // interval for review. Never fabricate chargeable usage.
+            await this.runtime.markUnresolved(row.taskArn);
+            continue;
+          }
+          const identity = {
+            envId: row.envId, workspaceId: row.workspaceId, deploymentId: row.deploymentId,
+            destination: row.destination, region: row.region, clusterArn: row.clusterArn,
+            roleArn: row.roleArn, externalId: row.externalId,
+          };
+          if (this.lifecycle.enabled) await this.lifecycle.journal.observeProviderTask(identity, task);
+          else await this.runtime.observe(identity, task);
+        } catch (err) {
+          await this.runtime.markUnresolved(row.taskArn);
+          this.logger.warn(`[runtime] task ${row.taskArn} needs reconciliation: ${msg(err)}`);
+        }
+      }
+      cursor = rows.length === 100 ? rows[rows.length - 1].taskArn : undefined;
+    } while (cursor);
   }
 
   private async stopTask(
