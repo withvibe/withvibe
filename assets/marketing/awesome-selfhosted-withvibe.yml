@@ -1,0 +1,46 @@
+# =============================================================================
+# DRAFT — awesome-selfhosted submission for WithVibe.  DO NOT SUBMIT YET.
+# -----------------------------------------------------------------------------
+# Eligibility gate: awesome-selfhosted requires the project's first tagged
+# release to be MORE THAN 4 MONTHS OLD. WithVibe's first public release
+# (v0.4.3) was 2026-06-06, so the earliest valid submission date is ~2026-10-06.
+#
+# How to submit (when the window opens):
+#   1. Copy this file's *active fields below* into a NEW file named
+#      software/withvibe.yml in a PR to:
+#      https://github.com/awesome-selfhosted/awesome-selfhosted-data
+#   2. REMOVE every comment line (lines starting with '#') and this header —
+#      submissions must contain only the data fields.
+#   3. One item per PR. Use kebab-case filename. Commit msg: "add WithVibe".
+#   4. Do NOT add stargazers_count / updated_at / current_release /
+#      commit_history / archived — their tooling fills those in automatically.
+#
+# KNOWN ELIGIBILITY RISKS (decide before submitting):
+#   * depends_3rdparty: WithVibe needs the Anthropic API (a third-party cloud
+#     service). The list ACCEPTS such software but flags it; however their
+#     "what does not qualify" note excludes software that "depends on a specific
+#     cloud provider." A maintainer could read the Anthropic dependency that
+#     way. Mitigations to argue if challenged: BYO API key, and the runtime can
+#     target any Anthropic-compatible endpoint.
+#   * "platform to build/deploy arbitrary apps" exclusion — frame WithVibe as a
+#     development ENVIRONMENT (like code-server / Coder, which are listed),
+#     NOT a PaaS.
+# =============================================================================
+
+# ---- ACTIVE FIELDS (this is what the real software/withvibe.yml should contain) ----
+name: "WithVibe"
+website_url: "https://withvibe.dev"
+source_code_url: "https://github.com/withvibe/withvibe"
+description: "Shared environment for running Claude Code with a team. Spin up isolated coding environments, build with AI from a shared browser interface, and ship changes through automated agent review gates."
+licenses:
+  - AGPL-3.0
+platforms:
+  - Nodejs
+  - Docker
+# Single-page mode shows the software only under its FIRST tag — order matters.
+tags:
+  - Software Development - IDE & Tools
+  - Automation
+# WithVibe relies on the Anthropic API (third-party service outside user control).
+depends_3rdparty: true
+demo_url: "https://app.withvibe.dev"
