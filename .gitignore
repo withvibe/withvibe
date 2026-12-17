@@ -59,6 +59,10 @@ apps/api/smoke-*.js.map
 .cursorrules
 .claude/
 .vscode/
+.playwright-mcp/
+.impeccable/
+.github/hooks/impeccable.json
+.github/copilot-instructions.md
 
 # OS
 .DS_Store
