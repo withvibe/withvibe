@@ -27,7 +27,19 @@ const DEVICES = [
   { id: "galaxys24", label: "Galaxy S24", w: 384, h: 854, kind: "android" },
 ] as const;
 
+// Desktop frames render at a real desktop viewport and are scaled down to fit,
+// so the page inside lays out as it would on a monitor instead of being
+// squeezed into the panel width and clipped.
+const SCREENS = [
+  { id: "laptop", label: "1280 × 800", w: 1280, h: 800 },
+  { id: "desktop", label: "1440 × 900", w: 1440, h: 900 },
+  { id: "small", label: "1024 × 768", w: 1024, h: 768 },
+] as const;
+
+const CHROME_H = 32; // browser title bar inside the desktop frame
+
 type DeviceId = (typeof DEVICES)[number]["id"];
+type ScreenId = (typeof SCREENS)[number]["id"];
 type Layout = "phone" | "desktop" | "both";
 
 type ServiceEntry = { key: string; url: string };
@@ -111,18 +123,20 @@ export function MobileSimulatorPanel({
 
   const [layout, setLayout] = useState<Layout>("phone");
   const [deviceId, setDeviceId] = useState<DeviceId>("iphone15");
+  const [screenId, setScreenId] = useState<ScreenId>("laptop");
   const [landscape, setLandscape] = useState(false);
   const [phoneKey, setPhoneKey] = useState<string | null>(null);
   const [webKey, setWebKey] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   const device = DEVICES.find((d) => d.id === deviceId)!;
+  const screen = SCREENS.find((s) => s.id === screenId)!;
   const phoneService =
     services.find((s) => s.key === phoneKey) ?? defaults.phone;
   const webService = services.find((s) => s.key === webKey) ?? defaults.web;
 
   const stageRef = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState(1);
+  const [stage, setStage] = useState({ w: 0, h: 0 });
 
   const w = landscape ? device.h : device.w;
   const h = landscape ? device.w : device.h;
@@ -130,23 +144,46 @@ export function MobileSimulatorPanel({
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const recompute = () => {
-      const pad = 48;
-      const availW =
-        layout === "both" ? el.clientWidth * 0.42 : el.clientWidth;
-      const availH = el.clientHeight;
-      const next = Math.min(
-        1,
-        (availW - pad) / (w + 24),
-        (availH - pad) / (h + 24)
-      );
-      setScale(next > 0 ? next : 0.1);
-    };
-    recompute();
-    const ro = new ResizeObserver(recompute);
+    const measure = () => setStage({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [w, h, layout]);
+  }, []);
+
+  // Both frames are laid out at their true pixel size and scaled down to fit
+  // the stage. In "both" mode each is first fitted to the available height,
+  // then both shrink by the same factor if their combined width overflows —
+  // so the two frames keep their relative proportions.
+  const { phoneScale, deskScale } = useMemo(() => {
+    const PAD = 48; // stage p-6 on both sides
+    const GAP = 24; // gap-6 between frames
+    const frameW = w + 22; // phone bezel
+    const frameH = h + 22;
+    const deskW = screen.w;
+    const deskH = screen.h + CHROME_H;
+
+    const availH = Math.max(stage.h - PAD, 120);
+    const bothVisible = layout === "both";
+    const availW = Math.max(stage.w - PAD - (bothVisible ? GAP : 0), 160);
+
+    if (!bothVisible) {
+      return {
+        phoneScale: Math.min(1, availW / frameW, availH / frameH),
+        deskScale: Math.min(1, availW / deskW, availH / deskH),
+      };
+    }
+
+    let ps = Math.min(1, availH / frameH);
+    let ds = Math.min(1, availH / deskH);
+    const total = frameW * ps + deskW * ds;
+    if (total > availW) {
+      const k = availW / total;
+      ps *= k;
+      ds *= k;
+    }
+    return { phoneScale: ps, deskScale: ds };
+  }, [w, h, screen.w, screen.h, layout, stage.w, stage.h]);
 
   const running = containerStatus === "running";
   const busy =
@@ -224,6 +261,21 @@ export function MobileSimulatorPanel({
           </>
         )}
 
+        {showDesktop && (
+          <select
+            value={screenId}
+            onChange={(e) => setScreenId(e.target.value as ScreenId)}
+            className="rounded-md border border-border/60 bg-background px-2 py-1 font-mono"
+            title="Desktop viewport — rendered at this size, then scaled to fit"
+          >
+            {SCREENS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        )}
+
         {services.length > 1 && (
           <div className="flex items-center gap-2 font-mono text-muted-foreground">
             {showPhone && (
@@ -262,6 +314,9 @@ export function MobileSimulatorPanel({
         )}
 
         <div className="ml-auto flex items-center gap-3">
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {Math.round((showDesktop ? deskScale : phoneScale) * 100)}%
+          </span>
           <button
             onClick={() => setReloadNonce((n) => n + 1)}
             className="hover:text-foreground"
@@ -286,21 +341,39 @@ export function MobileSimulatorPanel({
         className="relative flex flex-1 min-h-0 items-center justify-center gap-6 overflow-auto bg-neutral-950 p-6"
       >
         {showDesktop && webService && (
-          <div className="flex h-full max-h-[760px] min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 shadow-2xl">
-            <div className="flex h-8 items-center gap-2 border-b border-neutral-700 bg-neutral-800 px-3">
-              <span className="size-2.5 rounded-full bg-[#ff5f57]" />
-              <span className="size-2.5 rounded-full bg-[#febc2e]" />
-              <span className="size-2.5 rounded-full bg-[#28c840]" />
-              <span className="ml-2 truncate font-mono text-[11px] text-neutral-400">
-                {webService.url}
-              </span>
+          <div
+            className="relative shrink-0"
+            style={{
+              width: screen.w * deskScale,
+              height: (screen.h + CHROME_H) * deskScale,
+            }}
+          >
+            <div
+              className="absolute left-0 top-0 flex origin-top-left flex-col overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 shadow-2xl"
+              style={{
+                width: screen.w,
+                height: screen.h + CHROME_H,
+                transform: `scale(${deskScale})`,
+              }}
+            >
+              <div
+                className="flex shrink-0 items-center gap-2 border-b border-neutral-700 bg-neutral-800 px-3"
+                style={{ height: CHROME_H }}
+              >
+                <span className="size-2.5 rounded-full bg-[#ff5f57]" />
+                <span className="size-2.5 rounded-full bg-[#febc2e]" />
+                <span className="size-2.5 rounded-full bg-[#28c840]" />
+                <span className="ml-2 truncate font-mono text-[11px] text-neutral-400">
+                  {webService.url}
+                </span>
+              </div>
+              <iframe
+                key={`web-${reloadNonce}`}
+                src={webSrc}
+                title="Desktop preview"
+                className="w-full flex-1 bg-white"
+              />
             </div>
-            <iframe
-              key={`web-${reloadNonce}`}
-              src={webSrc}
-              title="Desktop preview"
-              className="flex-1 w-full bg-white"
-            />
           </div>
         )}
 
@@ -308,8 +381,8 @@ export function MobileSimulatorPanel({
           <div
             className="relative shrink-0"
             style={{
-              width: (w + 22) * scale,
-              height: (h + 22) * scale,
+              width: (w + 22) * phoneScale,
+              height: (h + 22) * phoneScale,
             }}
           >
             <div
@@ -320,7 +393,7 @@ export function MobileSimulatorPanel({
               style={{
                 width: w + 22,
                 height: h + 22,
-                transform: `scale(${scale})`,
+                transform: `scale(${phoneScale})`,
               }}
             >
               <div

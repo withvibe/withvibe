@@ -15,6 +15,8 @@ import {
   GitMerge,
   GitPullRequest,
   Loader2,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   RefreshCw,
   RotateCcw,
@@ -189,6 +191,10 @@ export function GitPanel({
   // appear after the next refresh are auto-included (opt-out model).
   const [unchecked, setUnchecked] = useState<Set<string>>(new Set());
   const [filesOpen, setFilesOpen] = useState(true);
+  // The panel stacks repo list / actions / commit box / file list above the
+  // diff, which leaves the diff a sliver in a narrow rail. "Full diff" hides
+  // everything above it so the diff gets the whole panel.
+  const [diffExpanded, setDiffExpanded] = useState(false);
   const [history, setHistory] = useState<HistoryCommit[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -259,6 +265,20 @@ export function GitPanel({
   }, [loadDiff]);
 
   const fileDiffs = useMemo(() => parseUnifiedDiff(diffText), [diffText]);
+
+  const diffTotals = useMemo(() => {
+    let add = 0;
+    let del = 0;
+    for (const f of fileDiffs) {
+      for (const h of f.hunks) {
+        for (const l of h) {
+          if (l.kind === "add") add++;
+          else if (l.kind === "del") del++;
+        }
+      }
+    }
+    return { add, del };
+  }, [fileDiffs]);
 
   const loadHistory = useCallback(async () => {
     if (!selected) {
@@ -862,7 +882,7 @@ export function GitPanel({
   return (
     <div className="h-full flex flex-col">
       {/* Repo list */}
-      <div className="border-b border-border/60 shrink-0">
+      <div className={cn("border-b border-border/60 shrink-0", diffExpanded && "hidden")}>
         <div className="flex items-center justify-between px-3 py-1.5">
           <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
             Repositories
@@ -946,7 +966,7 @@ export function GitPanel({
       </div>
 
       {/* Selected repo header */}
-      {selectedRepo && (
+      {selectedRepo && !diffExpanded && (
         <div className="px-3 py-2 border-b border-border/60 shrink-0 space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-mono flex-wrap">
             <span className="text-muted-foreground">Env branch:</span>
@@ -1144,7 +1164,7 @@ export function GitPanel({
       )}
 
       {/* Commit message */}
-      {selectedRepo && (
+      {selectedRepo && !diffExpanded && (
         <div className="px-3 py-2 border-b border-border/60 shrink-0 space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
@@ -1176,13 +1196,15 @@ export function GitPanel({
             }
             disabled={!selectedRepo.dirty}
             rows={2}
-            className="resize-none text-xs font-mono bg-muted/40"
+            // Grows with the message (field-sizing-content) but starts small so
+            // it doesn't eat the diff's space while empty.
+            className="resize-none text-xs font-mono bg-muted/40 min-h-12 max-h-28 overflow-auto"
           />
         </div>
       )}
 
       {/* File list — pick which files to include in the commit */}
-      {selectedRepo && selectedFiles.length > 0 && (
+      {selectedRepo && selectedFiles.length > 0 && !diffExpanded && (
         <div className="border-b border-border/60 shrink-0">
           <div className="flex items-center gap-1 px-3 py-1.5">
             <button
@@ -1221,7 +1243,7 @@ export function GitPanel({
             </div>
           </div>
           {filesOpen && (
-            <ul className="max-h-48 overflow-y-auto">
+            <ul className="max-h-36 overflow-y-auto">
               {selectedFiles.map((f) => (
                 <FileRow
                   key={f.path}
@@ -1236,7 +1258,7 @@ export function GitPanel({
       )}
 
       {/* PR draft */}
-      {prOpen && selectedRepo && (
+      {prOpen && selectedRepo && !diffExpanded && (
         <div className="px-3 py-2 border-b border-border/60 shrink-0 space-y-1.5 bg-muted/20">
           <div className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
             Pull request
@@ -1272,6 +1294,45 @@ export function GitPanel({
       )}
 
       {/* Diff */}
+      <div className="flex items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 shrink-0">
+        <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground">
+          Diff
+        </span>
+        {diffExpanded && selectedRepo && (
+          <span className="truncate font-mono text-[10px] text-primary/80">
+            {selectedRepo.name}
+          </span>
+        )}
+        {fileDiffs.length > 0 && (
+          <span className="font-mono text-[10px] text-muted-foreground">
+            {fileDiffs.length} file{fileDiffs.length === 1 ? "" : "s"}{" "}
+            <span className="text-emerald-400">+{diffTotals.add}</span>{" "}
+            <span className="text-red-400">−{diffTotals.del}</span>
+          </span>
+        )}
+        {(fileDiffs.length > 0 || diffExpanded) && (
+          <button
+            type="button"
+            onClick={() => setDiffExpanded((v) => !v)}
+            className="ml-auto inline-flex items-center gap-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
+            title={
+              diffExpanded
+                ? "Show the commit controls again"
+                : "Hide the controls above and give the diff the whole panel"
+            }
+          >
+            {diffExpanded ? (
+              <>
+                <Minimize2 className="size-3" /> Exit full diff
+              </>
+            ) : (
+              <>
+                <Maximize2 className="size-3" /> Full diff
+              </>
+            )}
+          </button>
+        )}
+      </div>
       <div className="flex-1 min-h-0 overflow-auto bg-card">
         {diffLoading ? (
           <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
@@ -1292,7 +1353,7 @@ export function GitPanel({
       </div>
 
       {/* History — commits on this branch since base */}
-      {selectedRepo && (
+      {selectedRepo && !diffExpanded && (
         <div className="border-t border-border/60 shrink-0">
           <div className="flex items-center gap-1 px-3 py-1.5">
             <button
