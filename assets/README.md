@@ -1,14 +1,13 @@
 # README media assets
 
-Drop the recordings here, then uncomment the matching `![...]` line in the
-root [`README.md`](../README.md). Filenames below are what the README already
-points at — keep them, or update both places.
+The root [`README.md`](../README.md) features `hero-live-preview.gif` under
+the tagline and badges. Keep these filenames, or update both places.
 
 | File | Type | Where it shows in the README | What to capture |
 | --- | --- | --- | --- |
 | `hero-live-preview.gif` | GIF, 30–60s, looping | Top, right under the tagline + badges (before "Try it in 30 seconds") | **The core loop / the "wow":** type a request to the AI → a file is saved → the live preview updates instantly. This is the "live app, no deploy" promise. **If you only make one asset, make this one.** |
-| `workspace.png` | Screenshot | "The idea" section | One screen showing **chat + live preview + logs together** — proves "one environment, every tool". |
-| `agent-gate.gif` | GIF or PNG | "Flow" section, next to the gate diagram | The **agent gate running**: security / code review / tests / policy passing. This is the differentiator — the "safe" half. |
+| `workspace.png` | Screenshot | Available for docs / README if a still of chat + live preview is needed | One screen showing **chat + live preview + logs together** — proves "one environment, every tool". |
+| `agent-gate.gif` | GIF or PNG | Held back until the recording matches current merge behavior | The **agent gate running**: security / code review / tests / policy passing. Recapture so the UI shows engineering merge after the gates, not automatic merge. |
 
 ## Tips
 
