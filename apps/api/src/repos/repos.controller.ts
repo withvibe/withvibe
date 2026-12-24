@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -16,6 +15,8 @@ import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { DemoModeService } from "../common/demo-mode.service";
 import { ReposService } from "./repos.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { addRepoSchema, updateRepoSchema, type AddRepoDto, type UpdateRepoDto } from "./dto/repo.dto";
 
 @Controller("workspaces/:workspaceId/repos")
 @UseGuards(JwtAuthGuard)
@@ -26,30 +27,21 @@ export class ReposController {
   ) {}
 
   @Get()
-  list(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string
-  ) {
+  list(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string) {
     return this.repos.list(user.id, workspaceId);
   }
 
   @Post()
   @HttpCode(201)
-  async add(
+  add(
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
-    @Body() body: { url?: unknown; branch?: unknown }
+    @Body(new ZodValidationPipe(addRepoSchema)) dto: AddRepoDto
   ) {
     if (this.demo.enabled) {
       throw new ForbiddenException("Adding repositories is disabled in demo mode");
     }
-    const url = typeof body.url === "string" ? body.url.trim() : "";
-    if (!url) throw new BadRequestException("URL is required");
-    const branch =
-      typeof body.branch === "string" && body.branch.trim()
-        ? body.branch.trim()
-        : null;
-    return this.repos.add(user.id, workspaceId, url, branch);
+    return this.repos.add(user.id, workspaceId, dto.url, dto.branch ?? null);
   }
 
   @Patch(":repoId")
@@ -57,36 +49,24 @@ export class ReposController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("repoId") repoId: string,
-    @Body() body: { defaultForNewEnvs?: unknown }
+    @Body(new ZodValidationPipe(updateRepoSchema)) dto: UpdateRepoDto
   ) {
-    return this.repos.update(user.id, workspaceId, repoId, body);
+    return this.repos.update(user.id, workspaceId, repoId, dto);
   }
 
   @Delete(":repoId")
-  delete(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("repoId") repoId: string
-  ) {
+  delete(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("repoId") repoId: string) {
     return this.repos.delete(user.id, workspaceId, repoId);
   }
 
   @Post(":repoId/retry")
   @HttpCode(200)
-  retry(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("repoId") repoId: string
-  ) {
+  retry(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("repoId") repoId: string) {
     return this.repos.retry(user.id, workspaceId, repoId);
   }
 
   @Get(":repoId/branches")
-  branches(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("repoId") repoId: string
-  ) {
+  branches(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("repoId") repoId: string) {
     return this.repos.listRemoteBranches(user.id, workspaceId, repoId);
   }
 }

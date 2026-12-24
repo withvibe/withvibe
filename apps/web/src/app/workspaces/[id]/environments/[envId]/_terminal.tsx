@@ -127,6 +127,13 @@ export function TerminalPanel({
     };
   }, []);
 
+  function closeWs() {
+    try {
+      wsRef.current?.close();
+    } catch {}
+    wsRef.current = null;
+  }
+
   // Open WS whenever a container is selected.
   useEffect(() => {
     if (!selected || !termInstanceRef.current) {
@@ -228,13 +235,6 @@ export function TerminalPanel({
     };
   }, [selected, envId]);
 
-  function closeWs() {
-    try {
-      wsRef.current?.close();
-    } catch {}
-    wsRef.current = null;
-  }
-
   // Per-service lifecycle. Hits the same env action endpoint as the
   // workspace-level start/stop/rebuild buttons — adding `service` selects
   // a single compose service. The api streams progress into the env's
@@ -282,7 +282,9 @@ export function TerminalPanel({
       <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-muted/30 text-[11px] font-mono text-muted-foreground">
         <div className="flex items-center gap-2">
           <TerminalIcon className="size-3.5" />
-          <span>Services</span>
+          {/* The count states the list length outright, so it survives even
+              when the scroll area is too short to show a scrollbar. */}
+          <span>Services{containers?.length ? ` (${containers.length})` : ""}</span>
           <Button
             size="icon"
             variant="ghost"
@@ -311,7 +313,10 @@ export function TerminalPanel({
           ) : null}
         </span>
       </div>
-      <div className="max-h-[40%] overflow-auto border-b border-border/60 bg-card/30">
+      {/* scrollbar-visible: on macOS the overlay scrollbar stays hidden until
+          you scroll, so a 15-service env looks like a 5-service one. The list
+          length is the information here. */}
+      <div className="max-h-[40%] overflow-auto scrollbar-visible border-b border-border/60 bg-card/30">
         {containers === null ? (
           <div className="px-3 py-2 text-xs font-mono text-muted-foreground italic">
             Loading services…

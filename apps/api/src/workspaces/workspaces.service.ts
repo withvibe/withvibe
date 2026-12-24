@@ -1,27 +1,21 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
-import {
-  S3Client,
-  PutObjectCommand,
-  GetObjectCommand,
-  DeleteObjectCommand,
-} from "@aws-sdk/client-s3";
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { StorageMode, type ComputeTarget } from "@withvibe/db";
+import type { UpdateStorageDto } from "./dto/storage.dto";
+import type { UpdateIntegrationsDto } from "./dto/workspace.dto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { PrismaService } from "../prisma/prisma.service";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
+import { verifyAnthropicKey, AnthropicKeyError } from "../common/anthropic-key";
 import { DemoModeService } from "../common/demo-mode.service";
 import { AgentSeedService } from "../agents/agent-seed.service";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { StorageService } from "../storage/storage.service";
-import { ReposService } from "../repos/repos.service";
+import { DemoSeedService } from "./demo/demo-seed.service";
 import { SlackService } from "../slack/slack.service";
-import { DEFAULT_MODEL, isModelChoice } from "../chat/models";
+import { DEFAULT_MODEL } from "../chat/models";
 import { SlackSocketService } from "../slack/slack-socket.service";
 import { getAppVersion } from "../common/version";
 
@@ -30,109 +24,38 @@ export type CreateWorkspaceInput = {
   description?: string | null;
 };
 
-type DemoTemplateSpec = {
-  matchRepoUrl: string;
-  slug: string;
-  name: string;
-  description: string;
-  composeFile: string;
-  routingMode: "port" | "subdomain";
-  routingBaseDomain: string | null;
-  services: Array<{
-    name: string;
-    role?: string;
-    userFacing?: boolean;
-    description?: string;
-  }>;
-};
+/** Prisma patch assembled from an UpdateIntegrationsDto — only touched fields appear. */
+type IntegrationsPatch = Partial<{
+  anthropicApiKey: string | null;
+  githubToken: string | null;
+  slackBotToken: string | null;
+  slackAppToken: string | null;
+  slackTeamId: string | null;
+  slackTeamName: string | null;
+  slackEngineeringChannel: string | null;
+  allowDirectMerge: boolean;
+  debugMode: boolean;
+  defaultModel: string;
+  sandboxBypass: boolean | null;
+  defaultComputeTarget: ComputeTarget;
+}>;
 
-// Dev-style compose: the aquarium runs the Next.js dev server with the repo
-// source bind-mounted, so the Orchestrator agent's code edits hot-reload in the
-// running container (HMR ~seconds) instead of needing a full image rebuild +
-// container restart. Deps install once into a named volume (persists across
-// restarts; ~2 min on a fresh env, then cached). better-sqlite3 installs from a
-// prebuilt binary, so no compiler is needed at runtime. Verified end-to-end
-// (boot, /api/state sqlite route, and a live HMR edit) before shipping.
-const VIBE_AQUARIUM_COMPOSE = `services:
-  aquarium:
-    image: node:20
-    working_dir: /app
-    command: sh -c "npm install --include=dev && npm run dev -- -H 0.0.0.0 -p 3000"
-    ports:
-      - "3000:3000"
-    environment:
-      NODE_ENV: development
-      DB_PATH: /app/data/aquarium.db
-      NEXT_TELEMETRY_DISABLED: "1"
-      # File-watch across the Docker bind mount (robust on macOS/overlay hosts).
-      WATCHPACK_POLLING: "true"
-    volumes:
-      # Bind the cloned repo source so edits are visible to the dev server.
-      - ./vibe-aquarium:/app
-      # Anonymous-style named volume keeps the container's installed deps from
-      # being shadowed by the bind mount, and persists them across restarts.
-      - aquarium-node-modules:/app/node_modules
-      - aquarium-data:/app/data
-    # HTTP readiness probe (Docker runs it inside the container). The container
-    # is "running" the moment it starts, but the dev server isn't reachable
-    # until npm install + the first compile finish (~1-2 min on a fresh env).
-    # This flips the container to (healthy) only once :3000 actually answers, so
-    # the UI can show "Service starting…" instead of a blank/erroring preview.
-    # node is always present in node:20; exec form avoids shell-quoting.
-    healthcheck:
-      test:
-        - CMD
-        - node
-        - -e
-        - "fetch('http://localhost:3000').then(()=>process.exit(0)).catch(()=>process.exit(1))"
-      interval: 5s
-      timeout: 8s
-      retries: 60
-      start_period: 30s
-    restart: unless-stopped
-    # Demo hardening (defense-in-depth). The web terminal / VS Code tunnel give
-    # an in-container shell to anonymous public visitors; this container has no
-    # docker.sock / host mount / privilege (compose-security enforces that), so
-    # it can't reach the host — these limits cap blast radius and abuse (DoS /
-    # mining) on top of that. All allowed by compose-security (cap_add and
-    # no-new-privileges:false would be rejected; these are not). Memory is a bit
-    # higher than the prod build needed because the dev server compiles on the
-    # fly (three.js is heavy).
-    security_opt:
-      - "no-new-privileges:true"
-    cap_drop:
-      - ALL
-    pids_limit: 512
-    mem_limit: 1024m
-    cpus: 1.5
+/**
+ * Accept what people actually paste. A channel ID (`C0123ABCD`) is passed
+ * through untouched — Slack's API takes either — while a name gets its `#`
+ * back, because the agent drops the value straight into prompt text and
+ * `engineering` reads as a word rather than a channel.
+ */
+function normalizeChannel(value: string | null): string | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^[CGD][A-Z0-9]{6,}$/.test(trimmed)) return trimmed;
+  return trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+}
 
-volumes:
-  aquarium-node-modules:
-  aquarium-data:
-`;
-
-const DEMO_TEMPLATE_SPECS: DemoTemplateSpec[] = [
-  {
-    matchRepoUrl: "https://github.com/withvibe/vibe-aquarium.git",
-    slug: "vibe-aquarium",
-    name: "vibe-aquarium",
-    description: "vibe-aquarium",
-    composeFile: VIBE_AQUARIUM_COMPOSE,
-    routingMode: "subdomain",
-    // Self-hosters point this at their own wildcard domain via
-    // WITHVIBE_ROUTING_BASE_DOMAIN (the CLI sets it at install time). When
-    // unset we fall back to "localhost" — NOT a vendor domain — so local /
-    // from-source installs don't route env URLs at withvibe.dev. Mirrors the
-    // per-env fallback in EnvsService.
-    routingBaseDomain:
-      process.env.WITHVIBE_ROUTING_BASE_DOMAIN || "localhost",
-    services: [],
-  },
-];
-
-function canonicalizeRepoUrl(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, "");
-  return trimmed.endsWith(".git") ? trimmed : `${trimmed}.git`;
+function slackTokensTouched(dto: UpdateIntegrationsDto): boolean {
+  return dto.slackBotToken !== undefined || dto.slackAppToken !== undefined;
 }
 
 @Injectable()
@@ -146,7 +69,7 @@ export class WorkspacesService {
     private readonly agentSeed: AgentSeedService,
     private readonly envClones: EnvCloneService,
     private readonly storage: StorageService,
-    private readonly repos: ReposService,
+    private readonly demoSeed: DemoSeedService,
     private readonly slack: SlackService,
     private readonly slackSockets: SlackSocketService
   ) {}
@@ -161,9 +84,7 @@ export class WorkspacesService {
         where: { userId },
       });
       if (existing > 0) {
-        throw new ForbiddenException(
-          "Creating additional workspaces is disabled in demo mode"
-        );
+        throw new ForbiddenException("Creating additional workspaces is disabled in demo mode");
       }
     }
 
@@ -188,68 +109,9 @@ export class WorkspacesService {
     await this.agentSeed.ensureQaAgent(workspace.id);
     await this.agentSeed.ensureSecurityAgent(workspace.id);
 
-    // In demo mode the aquarium template MUST be seeded (it's the only env a
-    // visitor can spin up). Fall back to the canonical vibe-aquarium repo when
-    // the operator hasn't set DEMO_TEMPLATE_REPOS explicitly.
-    const configuredDemoRepos = (process.env.DEMO_TEMPLATE_REPOS ?? "")
-      .split(",")
-      .map((u) => u.trim())
-      .filter(Boolean);
-    const demoUrls =
-      configuredDemoRepos.length === 0 && this.demo.enabled
-        ? [DEMO_TEMPLATE_SPECS[0]!.matchRepoUrl]
-        : configuredDemoRepos;
-    for (const url of demoUrls) {
-      try {
-        const { id: repoId } = await this.repos.add(userId, workspace.id, url);
-        const canonical = canonicalizeRepoUrl(url);
-        const spec = DEMO_TEMPLATE_SPECS.find(
-          (s) => s.matchRepoUrl === canonical
-        );
-        if (spec) {
-          await this.ensureDemoTemplate(workspace.id, repoId, spec);
-        }
-      } catch (err) {
-        this.logger.warn(
-          `demo seed failed for ${url}: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-    }
+    await this.demoSeed.seedWorkspace(userId, workspace.id);
 
     return { id: workspace.id };
-  }
-
-  private async ensureDemoTemplate(
-    workspaceId: string,
-    repoId: string,
-    spec: DemoTemplateSpec
-  ): Promise<void> {
-    const existing = await this.prisma.client.envTemplate.findUnique({
-      where: { workspaceId_slug: { workspaceId, slug: spec.slug } },
-      select: { id: true },
-    });
-    if (existing) return;
-
-    await this.prisma.client.envTemplate.create({
-      data: {
-        workspaceId,
-        slug: spec.slug,
-        name: spec.name,
-        description: spec.description,
-        composeFile: spec.composeFile,
-        variables: [],
-        routingMode: spec.routingMode,
-        routingBaseDomain: spec.routingBaseDomain,
-        qaBrowserMode: "sidecar",
-        services: spec.services,
-        repos: {
-          create: [{ repoId, baseBranch: null }],
-        },
-      },
-    });
-    this.logger.info(
-      `Demo template seeded: ${spec.slug} (workspace=${workspaceId})`
-    );
   }
 
   /**
@@ -341,9 +203,7 @@ export class WorkspacesService {
       defaultWorkspaceId: currentUser?.defaultWorkspaceId ?? null,
       demoMode: this.demo.enabled,
       integrations: {
-        anthropic: Boolean(
-          workspace.anthropicApiKey || process.env.ANTHROPIC_API_KEY
-        ),
+        anthropic: Boolean(workspace.anthropicApiKey || process.env.ANTHROPIC_API_KEY),
         github: Boolean(workspace.githubToken || process.env.GITHUB_TOKEN),
       },
     };
@@ -369,12 +229,8 @@ export class WorkspacesService {
       envCount: workspace._count.envs,
       repoCount: workspace._count.repos,
       role: member.role,
-      anthropicConnected: Boolean(
-        workspace.anthropicApiKey || process.env.ANTHROPIC_API_KEY
-      ),
-      githubConnected: Boolean(
-        workspace.githubToken || process.env.GITHUB_TOKEN
-      ),
+      anthropicConnected: Boolean(workspace.anthropicApiKey || process.env.ANTHROPIC_API_KEY),
+      githubConnected: Boolean(workspace.githubToken || process.env.GITHUB_TOKEN),
       anthropicWorkspaceSet: Boolean(workspace.anthropicApiKey),
       githubWorkspaceSet: Boolean(workspace.githubToken),
     };
@@ -390,10 +246,12 @@ export class WorkspacesService {
         slackBotToken: true,
         slackAppToken: true,
         slackTeamName: true,
+        slackEngineeringChannel: true,
         allowDirectMerge: true,
         debugMode: true,
         defaultModel: true,
         sandboxBypass: true,
+        defaultComputeTarget: true,
       },
     });
     const envAnthropic = Boolean(process.env.ANTHROPIC_API_KEY);
@@ -419,159 +277,122 @@ export class WorkspacesService {
         // Two-way ask/answer needs BOTH tokens — bot for posting, app for
         // Socket Mode event delivery.
         twoWayEnabled: slackBotSet && slackAppSet,
+        engineeringChannel: workspace?.slackEngineeringChannel ?? null,
       },
       allowDirectMerge: Boolean(workspace?.allowDirectMerge),
       debugMode: Boolean(workspace?.debugMode),
       defaultModel: workspace?.defaultModel ?? "auto",
       // null = inherit the deployment IS_SANDBOX default (tri-state).
       sandboxBypass: workspace?.sandboxBypass ?? null,
+      defaultComputeTarget: workspace?.defaultComputeTarget ?? "local",
     };
   }
 
-  async updateIntegrations(
-    userId: string,
-    workspaceId: string,
-    body: {
-      anthropicApiKey?: string | null;
-      githubToken?: string | null;
-      slackBotToken?: string | null;
-      slackAppToken?: string | null;
-      allowDirectMerge?: boolean;
-      debugMode?: boolean;
-      defaultModel?: string;
-      sandboxBypass?: boolean | null;
-    }
-  ) {
+  async updateIntegrations(userId: string, workspaceId: string, dto: UpdateIntegrationsDto) {
     await this.access.admin(userId, workspaceId);
-    // Demo mode: the operator supplies the Anthropic key at install time via
-    // the deployment-wide ANTHROPIC_API_KEY; public visitors must not be able
-    // to change (or replace) it from their workspace settings.
-    if (this.demo.enabled && body.anthropicApiKey !== undefined) {
-      throw new ForbiddenException(
-        "Changing the Anthropic API key is disabled in demo mode"
-      );
-    }
-    const data: {
-      anthropicApiKey?: string | null;
-      githubToken?: string | null;
-      slackBotToken?: string | null;
-      slackAppToken?: string | null;
-      slackTeamId?: string | null;
-      slackTeamName?: string | null;
-      allowDirectMerge?: boolean;
-      debugMode?: boolean;
-      defaultModel?: string;
-      sandboxBypass?: boolean | null;
-    } = {};
-    let slackTokenChanged = false;
+    this.assertAnthropicKeyEditable(dto);
 
-    if (body.anthropicApiKey !== undefined) {
-      data.anthropicApiKey =
-        typeof body.anthropicApiKey === "string" && body.anthropicApiKey.trim()
-          ? body.anthropicApiKey.trim()
-          : null;
-    }
-    if (body.githubToken !== undefined) {
-      data.githubToken =
-        typeof body.githubToken === "string" && body.githubToken.trim()
-          ? body.githubToken.trim()
-          : null;
-    }
-    // Slack: validate the token against Slack before storing — a bad token
-    // should fail loudly at save time, not at first agent use. On disconnect
-    // (null/empty), also clear the cached team metadata so the UI doesn't
-    // show a stale team name.
-    if (body.slackBotToken !== undefined) {
-      const trimmed =
-        typeof body.slackBotToken === "string" ? body.slackBotToken.trim() : "";
-      if (trimmed) {
-        let info;
-        try {
-          info = await this.slack.testToken(trimmed);
-        } catch (err) {
-          throw new BadRequestException(
-            err instanceof Error ? err.message : "Invalid Slack bot token"
-          );
-        }
-        data.slackBotToken = trimmed;
-        data.slackTeamId = info.teamId;
-        data.slackTeamName = info.teamName;
-      } else {
-        data.slackBotToken = null;
-        data.slackTeamId = null;
-        data.slackTeamName = null;
-      }
-      slackTokenChanged = true;
-    }
-    // Slack app-level token: same posture as bot token. Validated by opening
-    // (and immediately discarding) a Socket Mode connection — confirms the
-    // token has the `connections:write` scope without committing to a live
-    // listener here. The live socket is owned by SlackSocketService and gets
-    // refreshed below.
-    if (body.slackAppToken !== undefined) {
-      const trimmed =
-        typeof body.slackAppToken === "string" ? body.slackAppToken.trim() : "";
-      if (trimmed) {
-        try {
-          await this.slack.testAppToken(trimmed);
-        } catch (err) {
-          throw new BadRequestException(
-            err instanceof Error
-              ? err.message
-              : "Invalid Slack app-level token"
-          );
-        }
-        data.slackAppToken = trimmed;
-      } else {
-        data.slackAppToken = null;
-      }
-      slackTokenChanged = true;
-    }
-    if (typeof body.allowDirectMerge === "boolean") {
-      data.allowDirectMerge = body.allowDirectMerge;
-    }
-    if (typeof body.debugMode === "boolean") {
-      data.debugMode = body.debugMode;
-    }
-    // Validated against the shared model list rather than a local copy — the
-    // hardcoded array here silently rejected every model added to models.ts.
-    if (isModelChoice(body.defaultModel)) {
-      data.defaultModel = body.defaultModel;
-    }
-    // Tri-state: true=force on, false=force off, null=inherit deployment.
-    if (
-      body.sandboxBypass === null ||
-      typeof body.sandboxBypass === "boolean"
-    ) {
-      data.sandboxBypass = body.sandboxBypass;
+    const patch: IntegrationsPatch = {};
+    if (dto.githubToken !== undefined) patch.githubToken = dto.githubToken;
+    if (dto.allowDirectMerge !== undefined) patch.allowDirectMerge = dto.allowDirectMerge;
+    if (dto.debugMode !== undefined) patch.debugMode = dto.debugMode;
+    if (dto.defaultModel !== undefined) patch.defaultModel = dto.defaultModel;
+    if (dto.sandboxBypass !== undefined) patch.sandboxBypass = dto.sandboxBypass;
+    if (dto.defaultComputeTarget !== undefined) patch.defaultComputeTarget = dto.defaultComputeTarget;
+    Object.assign(patch, await this.anthropicKeyPatch(dto.anthropicApiKey));
+    Object.assign(patch, await this.slackBotTokenPatch(dto.slackBotToken));
+    Object.assign(patch, await this.slackAppTokenPatch(dto.slackAppToken));
+    if (dto.slackEngineeringChannel !== undefined) {
+      patch.slackEngineeringChannel = normalizeChannel(dto.slackEngineeringChannel);
     }
 
     await this.prisma.client.workspace.update({
       where: { id: workspaceId },
-      data,
+      data: patch,
     });
 
-    // Sync the live Socket Mode connection set with the new DB state. Fire
-    // and forget — admins see the save returning "ok" immediately; if the
-    // reconnect fails (e.g. Slack rejects the token at connect time despite
-    // passing auth.test) the error lands in server logs and we'll surface
-    // it via a status badge in a later pass.
-    if (slackTokenChanged) {
-      this.slackSockets.reconnectWorkspace(workspaceId).catch((err) => {
-        this.logger.warn(
-          `Slack socket reconnect failed for ${workspaceId}: ${
-            err instanceof Error ? err.message : String(err)
-          }`
-        );
-      });
-    }
-
+    if (slackTokensTouched(dto)) this.refreshSlackSockets(workspaceId);
     return { ok: true };
+  }
+
+  /**
+   * Demo mode: the operator supplies the Anthropic key at install time via
+   * the deployment-wide ANTHROPIC_API_KEY; public visitors must not be able
+   * to change (or replace) it from their workspace settings.
+   */
+  private assertAnthropicKeyEditable(dto: UpdateIntegrationsDto): void {
+    if (!this.demo.enabled) return;
+    if (dto.anthropicApiKey === undefined) return;
+    throw new ForbiddenException("Changing the Anthropic API key is disabled in demo mode");
+  }
+
+  /**
+   * Checked against Anthropic before storing, for the same reason the Slack
+   * token is: a key that will not work should fail here, where someone is
+   * looking at the field they just filled in, rather than as "AI request
+   * failed" in a chat — which names neither the key nor which of the three
+   * (user, workspace, deployment) was actually in play.
+   */
+  private async anthropicKeyPatch(key: string | null | undefined): Promise<IntegrationsPatch> {
+    if (key === undefined) return {};
+    if (key === null) return { anthropicApiKey: null };
+    try {
+      await verifyAnthropicKey(key);
+    } catch (err) {
+      throw new BadRequestException(err instanceof AnthropicKeyError ? err.message : String(err));
+    }
+    return { anthropicApiKey: key };
+  }
+
+  /**
+   * Slack bot token: validated against Slack before storing — a bad token
+   * should fail loudly at save time, not at first agent use. On disconnect
+   * (null), also clear the cached team metadata so the UI doesn't show a
+   * stale team name.
+   */
+  private async slackBotTokenPatch(token: string | null | undefined): Promise<IntegrationsPatch> {
+    if (token === undefined) return {};
+    if (token === null) return { slackBotToken: null, slackTeamId: null, slackTeamName: null };
+    const team = await this.slack.testToken(token).catch((err) => {
+      throw new BadRequestException(err instanceof Error ? err.message : "Invalid Slack bot token");
+    });
+    return { slackBotToken: token, slackTeamId: team.teamId, slackTeamName: team.teamName };
+  }
+
+  /**
+   * Slack app-level token: same posture as the bot token. Validated by opening
+   * (and immediately discarding) a Socket Mode connection — confirms the token
+   * has the `connections:write` scope without committing to a live listener
+   * here. The live socket is owned by SlackSocketService and gets refreshed by
+   * refreshSlackSockets().
+   */
+  private async slackAppTokenPatch(token: string | null | undefined): Promise<IntegrationsPatch> {
+    if (token === undefined) return {};
+    if (token === null) return { slackAppToken: null };
+    await this.slack.testAppToken(token).catch((err) => {
+      throw new BadRequestException(err instanceof Error ? err.message : "Invalid Slack app-level token");
+    });
+    return { slackAppToken: token };
+  }
+
+  /**
+   * Sync the live Socket Mode connection set with the new DB state. Fire and
+   * forget — admins see the save returning "ok" immediately; if the reconnect
+   * fails (e.g. Slack rejects the token at connect time despite passing
+   * auth.test) the error lands in server logs and we'll surface it via a
+   * status badge in a later pass.
+   */
+  private refreshSlackSockets(workspaceId: string): void {
+    this.slackSockets.reconnectWorkspace(workspaceId).catch((err) => {
+      this.logger.warn(
+        `Slack socket reconnect failed for ${workspaceId}: ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
   }
 
   async getStorage(userId: string, workspaceId: string) {
     await this.access.member(userId, workspaceId);
-    const ws = await this.prisma.client.workspace.findUnique({
+    const workspace = await this.prisma.client.workspace.findUnique({
       where: { id: workspaceId },
       select: {
         storageMode: true,
@@ -584,48 +405,29 @@ export class WorkspacesService {
       },
     });
     return {
-      mode: ws?.storageMode ?? "LOCAL",
-      localPath: ws?.storageLocalPath ?? null,
+      mode: workspace?.storageMode ?? StorageMode.LOCAL,
+      localPath: workspace?.storageLocalPath ?? null,
       s3: {
-        bucket: ws?.storageS3Bucket ?? null,
-        region: ws?.storageS3Region ?? null,
-        prefix: ws?.storageS3Prefix ?? null,
-        accessKeyIdSet: Boolean(ws?.storageS3AccessKeyId),
-        secretAccessKeySet: Boolean(ws?.storageS3SecretAccessKey),
+        bucket: workspace?.storageS3Bucket ?? null,
+        region: workspace?.storageS3Region ?? null,
+        prefix: workspace?.storageS3Prefix ?? null,
+        accessKeyIdSet: Boolean(workspace?.storageS3AccessKeyId),
+        secretAccessKeySet: Boolean(workspace?.storageS3SecretAccessKey),
       },
     };
   }
 
-  async updateStorage(
-    userId: string,
-    workspaceId: string,
-    body: {
-      mode?: "LOCAL" | "S3";
-      localPath?: string | null;
-      s3Bucket?: string | null;
-      s3Region?: string | null;
-      s3Prefix?: string | null;
-      s3AccessKeyId?: string | null;
-      s3SecretAccessKey?: string | null;
-    }
-  ) {
+  async updateStorage(userId: string, workspaceId: string, dto: UpdateStorageDto) {
     await this.access.admin(userId, workspaceId);
     const data: Record<string, unknown> = {};
 
-    if (body.mode === "LOCAL" || body.mode === "S3") {
-      data.storageMode = body.mode;
-    }
-    const trimOrNull = (v: unknown) =>
-      typeof v === "string" && v.trim() ? v.trim() : null;
-
-    if (body.localPath !== undefined) data.storageLocalPath = trimOrNull(body.localPath);
-    if (body.s3Bucket !== undefined) data.storageS3Bucket = trimOrNull(body.s3Bucket);
-    if (body.s3Region !== undefined) data.storageS3Region = trimOrNull(body.s3Region);
-    if (body.s3Prefix !== undefined) data.storageS3Prefix = trimOrNull(body.s3Prefix);
-    if (body.s3AccessKeyId !== undefined)
-      data.storageS3AccessKeyId = trimOrNull(body.s3AccessKeyId);
-    if (body.s3SecretAccessKey !== undefined)
-      data.storageS3SecretAccessKey = trimOrNull(body.s3SecretAccessKey);
+    if (dto.mode !== undefined) data.storageMode = dto.mode;
+    if (dto.localPath !== undefined) data.storageLocalPath = dto.localPath;
+    if (dto.s3Bucket !== undefined) data.storageS3Bucket = dto.s3Bucket;
+    if (dto.s3Region !== undefined) data.storageS3Region = dto.s3Region;
+    if (dto.s3Prefix !== undefined) data.storageS3Prefix = dto.s3Prefix;
+    if (dto.s3AccessKeyId !== undefined) data.storageS3AccessKeyId = dto.s3AccessKeyId;
+    if (dto.s3SecretAccessKey !== undefined) data.storageS3SecretAccessKey = dto.s3SecretAccessKey;
 
     await this.prisma.client.workspace.update({
       where: { id: workspaceId },
@@ -653,15 +455,15 @@ export class WorkspacesService {
 
     const results: { envId: string; copied: number; skipped: number; errors: string[] }[] = [];
     for (const env of envs) {
-      const r = { envId: env.id, copied: 0, skipped: 0, errors: [] as string[] };
+      const envResult = { envId: env.id, copied: 0, skipped: 0, errors: [] as string[] };
       const envDir = this.envClones.envDir(workspaceId, env.id);
       // Compose: write from DB (source of truth) into storage.
       if (typeof env.composeFile === "string" && env.composeFile.trim()) {
         try {
           await this.storage.writeCompose(workspaceId, env.id, env.composeFile);
-          r.copied += 1;
+          envResult.copied += 1;
         } catch (err) {
-          r.errors.push(`compose: ${err instanceof Error ? err.message : String(err)}`);
+          envResult.errors.push(`compose: ${err instanceof Error ? err.message : String(err)}`);
         }
       }
       // Assets: read each one from env clone (where they currently live in
@@ -669,24 +471,22 @@ export class WorkspacesService {
       const meta = Array.isArray(env.assetFiles) ? env.assetFiles : [];
       for (const item of meta) {
         if (!item || typeof item !== "object") continue;
-        const p = (item as { path?: unknown }).path;
-        if (typeof p !== "string") continue;
-        const src = path.join(envDir, "assets", p);
+        const assetPath = (item as { path?: unknown }).path;
+        if (typeof assetPath !== "string") continue;
+        const src = path.join(envDir, "assets", assetPath);
         try {
-          const buf = await fs.readFile(src);
-          await this.storage.writeAsset(workspaceId, env.id, p, buf);
-          r.copied += 1;
+          const contents = await fs.readFile(src);
+          await this.storage.writeAsset(workspaceId, env.id, assetPath, contents);
+          envResult.copied += 1;
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-            r.skipped += 1;
+            envResult.skipped += 1;
           } else {
-            r.errors.push(
-              `${p}: ${err instanceof Error ? err.message : String(err)}`
-            );
+            envResult.errors.push(`${assetPath}: ${err instanceof Error ? err.message : String(err)}`);
           }
         }
       }
-      results.push(r);
+      results.push(envResult);
     }
     return { ok: true, envs: results };
   }
@@ -696,7 +496,7 @@ export class WorkspacesService {
   // error so the UI can surface what went wrong.
   async testStorage(userId: string, workspaceId: string) {
     await this.access.admin(userId, workspaceId);
-    const ws = await this.prisma.client.workspace.findUnique({
+    const workspace = await this.prisma.client.workspace.findUnique({
       where: { id: workspaceId },
       select: {
         storageMode: true,
@@ -708,13 +508,13 @@ export class WorkspacesService {
         storageS3Prefix: true,
       },
     });
-    if (!ws) throw new NotFoundException("Workspace not found");
+    if (!workspace) throw new NotFoundException("Workspace not found");
 
     const probeName = `.withvibe-storage-probe-${Date.now()}.txt`;
     const probeBody = `withvibe ok ${new Date().toISOString()}`;
 
-    if (ws.storageMode === "LOCAL") {
-      const base = ws.storageLocalPath?.trim();
+    if (workspace.storageMode === StorageMode.LOCAL) {
+      const base = workspace.storageLocalPath?.trim();
       if (!base) {
         throw new BadRequestException("Local path is not set");
       }
@@ -725,11 +525,11 @@ export class WorkspacesService {
         const read = await fs.readFile(target, "utf8");
         if (read !== probeBody) throw new Error("Read-back mismatch");
         await fs.unlink(target);
-        return { ok: true, mode: "LOCAL" as const, target: base };
+        return { ok: true, mode: StorageMode.LOCAL, target: base };
       } catch (err) {
         return {
           ok: false,
-          mode: "LOCAL" as const,
+          mode: StorageMode.LOCAL,
           target: base,
           error: err instanceof Error ? err.message : String(err),
         };
@@ -738,52 +538,44 @@ export class WorkspacesService {
 
     // S3
     if (
-      !ws.storageS3Bucket ||
-      !ws.storageS3Region ||
-      !ws.storageS3AccessKeyId ||
-      !ws.storageS3SecretAccessKey
+      !workspace.storageS3Bucket ||
+      !workspace.storageS3Region ||
+      !workspace.storageS3AccessKeyId ||
+      !workspace.storageS3SecretAccessKey
     ) {
-      throw new BadRequestException(
-        "S3 bucket, region, access key, and secret are required"
-      );
+      throw new BadRequestException("S3 bucket, region, access key, and secret are required");
     }
-    const key =
-      (ws.storageS3Prefix ? ws.storageS3Prefix.replace(/\/+$/, "") + "/" : "") +
-      probeName;
+    const key = (workspace.storageS3Prefix ? workspace.storageS3Prefix.replace(/\/+$/, "") + "/" : "") + probeName;
     const client = new S3Client({
-      region: ws.storageS3Region,
+      region: workspace.storageS3Region,
       credentials: {
-        accessKeyId: ws.storageS3AccessKeyId,
-        secretAccessKey: ws.storageS3SecretAccessKey,
+        accessKeyId: workspace.storageS3AccessKeyId,
+        secretAccessKey: workspace.storageS3SecretAccessKey,
       },
     });
     try {
       await client.send(
         new PutObjectCommand({
-          Bucket: ws.storageS3Bucket,
+          Bucket: workspace.storageS3Bucket,
           Key: key,
           Body: probeBody,
           ContentType: "text/plain",
         })
       );
-      const got = await client.send(
-        new GetObjectCommand({ Bucket: ws.storageS3Bucket, Key: key })
-      );
+      const got = await client.send(new GetObjectCommand({ Bucket: workspace.storageS3Bucket, Key: key }));
       const read = (await got.Body?.transformToString()) ?? "";
       if (read !== probeBody) throw new Error("Read-back mismatch");
-      await client.send(
-        new DeleteObjectCommand({ Bucket: ws.storageS3Bucket, Key: key })
-      );
+      await client.send(new DeleteObjectCommand({ Bucket: workspace.storageS3Bucket, Key: key }));
       return {
         ok: true,
-        mode: "S3" as const,
-        target: `s3://${ws.storageS3Bucket}/${key}`,
+        mode: StorageMode.S3,
+        target: `s3://${workspace.storageS3Bucket}/${key}`,
       };
     } catch (err) {
       return {
         ok: false,
-        mode: "S3" as const,
-        target: `s3://${ws.storageS3Bucket}/${key}`,
+        mode: StorageMode.S3,
+        target: `s3://${workspace.storageS3Bucket}/${key}`,
         error: err instanceof Error ? err.message : String(err),
       };
     } finally {

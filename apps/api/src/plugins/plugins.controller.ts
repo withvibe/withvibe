@@ -1,20 +1,11 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Get,
-  Param,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
-import { z, ZodError } from "zod";
+import { Body, Controller, Get, Param, Post, UseGuards } from "@nestjs/common";
 import { CurrentUser } from "../auth/current-user.decorator";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
 import { PluginsService } from "./plugins.service";
-
-const ToggleBody = z.object({ enabled: z.boolean() });
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { togglePluginSchema, type TogglePluginDto } from "./dto/plugin.dto";
 
 @Controller("workspaces/:workspaceId/envs/:envId/plugins")
 @UseGuards(JwtAuthGuard)
@@ -25,11 +16,7 @@ export class PluginsController {
   ) {}
 
   @Get()
-  async list(
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string,
-    @CurrentUser() user: AuthUser
-  ) {
+  async list(@Param("workspaceId") workspaceId: string, @Param("envId") envId: string, @CurrentUser() user: AuthUser) {
     await this.access.member(user.id, workspaceId);
     const plugins = await this.plugins.listForEnv(envId, workspaceId);
     return { plugins };
@@ -75,26 +62,10 @@ export class PluginsController {
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
     @Param("pluginId") pluginId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(togglePluginSchema)) dto: TogglePluginDto,
     @CurrentUser() user: AuthUser
   ) {
     await this.access.member(user.id, workspaceId);
-    let parsed: { enabled: boolean };
-    try {
-      parsed = ToggleBody.parse(body);
-    } catch (err) {
-      if (err instanceof ZodError) {
-        throw new BadRequestException(
-          err.issues.map((i) => i.message).join("; ")
-        );
-      }
-      throw err;
-    }
-    return this.plugins.setEnabledForEnv(
-      envId,
-      workspaceId,
-      pluginId,
-      parsed.enabled
-    );
+    return this.plugins.setEnabledForEnv(envId, workspaceId, pluginId, dto.enabled);
   }
 }

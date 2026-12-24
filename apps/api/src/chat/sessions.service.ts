@@ -1,10 +1,7 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
+import type { CreateSessionDto, RenameSessionDto } from "./dto/chat.dto";
 import { PrismaService } from "../prisma/prisma.service";
+import type { ChatMode } from "./chat-mode";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
 
 @Injectable()
@@ -14,11 +11,7 @@ export class SessionsService {
     private readonly access: WorkspaceAccessService
   ) {}
 
-  private async assertEnv(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ) {
+  private async assertEnv(userId: string, workspaceId: string, envId: string) {
     await this.access.member(userId, workspaceId);
     const env = await this.prisma.client.env.findUnique({
       where: { id: envId },
@@ -37,6 +30,7 @@ export class SessionsService {
       include: {
         _count: { select: { messages: true } },
         agent: { select: { id: true, slug: true, name: true } },
+        delegatedTask: { select: { status: true } },
       },
     });
     const legacyCount = await this.prisma.client.message.count({
@@ -49,26 +43,23 @@ export class SessionsService {
         createdAt: s.createdAt,
         messageCount: s._count.messages,
         agent: s.agent,
+        // "chat" (a thread a human talks to) vs "task" (one delegated unit
+        // of work). The sidebar used to infer this from `agent != null`,
+        // which now picks up delegated task sessions too.
+        kind: s.kind,
+        mode: s.mode,
+        origin: s.origin,
+        parentSessionId: s.parentSessionId,
+        taskStatus: s.delegatedTask?.status ?? null,
       })),
       legacyCount,
     };
   }
 
-  async create(
-    userId: string,
-    workspaceId: string,
-    envId: string,
-    body: { title?: unknown; agentId?: unknown }
-  ) {
+  async create(userId: string, workspaceId: string, envId: string, dto: CreateSessionDto) {
     await this.assertEnv(userId, workspaceId, envId);
-    const title =
-      typeof body.title === "string" && body.title.trim()
-        ? body.title.trim()
-        : null;
-    const agentId =
-      typeof body.agentId === "string" && body.agentId.trim()
-        ? body.agentId.trim()
-        : null;
+    const title = dto.title ?? null;
+    const agentId = dto.agentId ?? null;
 
     if (agentId) {
       const agent = await this.prisma.client.agent.findUnique({
@@ -92,29 +83,16 @@ export class SessionsService {
     };
   }
 
-  async rename(
-    userId: string,
-    workspaceId: string,
-    envId: string,
-    sessionId: string,
-    body: { title?: unknown }
-  ) {
+  async rename(userId: string, workspaceId: string, envId: string, sessionId: string, dto: RenameSessionDto) {
     await this.assertEnv(userId, workspaceId, envId);
     const session = await this.prisma.client.chatSession.findUnique({
       where: { id: sessionId },
     });
-    if (
-      !session ||
-      session.envId !== envId ||
-      session.userId !== userId
-    ) {
+    if (!session || session.envId !== envId || session.userId !== userId) {
       throw new NotFoundException("Session not found");
     }
     const data: { title?: string | null } = {};
-    if (typeof body.title === "string") {
-      const t = body.title.trim();
-      data.title = t || null;
-    }
+    if (dto.title !== undefined) data.title = dto.title;
     const updated = await this.prisma.client.chatSession.update({
       where: { id: sessionId },
       data,
@@ -126,21 +104,25 @@ export class SessionsService {
     };
   }
 
-  async delete(
-    userId: string,
-    workspaceId: string,
-    envId: string,
-    sessionId: string
-  ) {
+  /**
+   * Switch a session's mode. Approving a plan returns it to "build"
+   * automatically (ChatStreamService); this is the manual control.
+   */
+  async setMode(userId: string, workspaceId: string, envId: string, sessionId: string, mode: ChatMode) {
+    await this.assertSessionOwned(userId, workspaceId, envId, sessionId);
+    await this.prisma.client.chatSession.update({
+      where: { id: sessionId },
+      data: { mode },
+    });
+    return { ok: true, mode };
+  }
+
+  async delete(userId: string, workspaceId: string, envId: string, sessionId: string) {
     await this.assertEnv(userId, workspaceId, envId);
     const session = await this.prisma.client.chatSession.findUnique({
       where: { id: sessionId },
     });
-    if (
-      !session ||
-      session.envId !== envId ||
-      session.userId !== userId
-    ) {
+    if (!session || session.envId !== envId || session.userId !== userId) {
       throw new NotFoundException("Session not found");
     }
     await this.prisma.client.$transaction([
@@ -166,12 +148,7 @@ export class SessionsService {
   }
 
   // Internal helper used by messages flow — checks session ownership or throws.
-  async assertSessionOwned(
-    userId: string,
-    workspaceId: string,
-    envId: string,
-    sessionId: string
-  ) {
+  async assertSessionOwned(userId: string, workspaceId: string, envId: string, sessionId: string) {
     await this.assertEnv(userId, workspaceId, envId);
     const owned = await this.prisma.client.chatSession.findUnique({
       where: { id: sessionId },

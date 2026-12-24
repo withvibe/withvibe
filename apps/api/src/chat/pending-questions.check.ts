@@ -78,9 +78,7 @@ async function main() {
           userId: "someone-else",
           answers,
         });
-        console.log(
-          `  → rejected answer from another user: ${wrongUser.ok === false}`
-        );
+        console.log(`  → rejected answer from another user: ${wrongUser.ok === false}`);
         const res = pending.answer({ toolUseId: ev.toolUseId, userId: USER, answers });
         answeredAt = Date.now();
         console.log(`  → answered with ${JSON.stringify(answers)} ok=${res.ok}`);
@@ -107,10 +105,7 @@ async function main() {
     }
   }
 
-  const ok =
-    questionSeenAt > 0 &&
-    answeredAt > questionSeenAt &&
-    /MySQL/i.test(toolResultText);
+  const ok = questionSeenAt > 0 && answeredAt > questionSeenAt && /MySQL/i.test(toolResultText);
   console.log(
     ok
       ? "\nPASS — question streamed out before the answer, and the answer reached the model."

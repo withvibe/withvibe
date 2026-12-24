@@ -17,10 +17,16 @@ import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { DemoModeService } from "../common/demo-mode.service";
 import { TemplatesService } from "./templates.service";
+import { TemplateAssistService } from "./template-assist.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import {
-  TemplateAssistService,
-  type AssistRequest,
-} from "./template-assist.service";
+  assistRequestSchema,
+  createTemplateSchema,
+  updateTemplateSchema,
+  type AssistRequestDto,
+  type CreateTemplateDto,
+  type UpdateTemplateDto,
+} from "./dto/template.dto";
 
 @Controller("workspaces/:workspaceId/env-templates")
 @UseGuards(JwtAuthGuard)
@@ -34,17 +40,12 @@ export class TemplatesController {
   /** Template authoring is disabled for demo visitors. */
   private assertNotDemo() {
     if (this.demo.enabled) {
-      throw new ForbiddenException(
-        "Template authoring is disabled in demo mode"
-      );
+      throw new ForbiddenException("Template authoring is disabled in demo mode");
     }
   }
 
   @Get()
-  list(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string
-  ) {
+  list(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string) {
     return this.templates.list(user.id, workspaceId);
   }
 
@@ -62,10 +63,10 @@ export class TemplatesController {
   create(
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
-    @Body() body: Record<string, unknown>
+    @Body(new ZodValidationPipe(createTemplateSchema)) dto: CreateTemplateDto
   ) {
     this.assertNotDemo();
-    return this.templates.create(user.id, workspaceId, body);
+    return this.templates.create(user.id, workspaceId, dto);
   }
 
   @Patch(":templateId")
@@ -73,10 +74,10 @@ export class TemplatesController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("templateId") templateId: string,
-    @Body() body: Record<string, unknown>
+    @Body(new ZodValidationPipe(updateTemplateSchema)) dto: UpdateTemplateDto
   ) {
     this.assertNotDemo();
-    return this.templates.update(user.id, workspaceId, templateId, body);
+    return this.templates.update(user.id, workspaceId, templateId, dto);
   }
 
   @Delete(":templateId")
@@ -99,7 +100,7 @@ export class TemplatesController {
   async runAssist(
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
-    @Body() body: AssistRequest,
+    @Body(new ZodValidationPipe(assistRequestSchema)) body: AssistRequestDto,
     @Res() res: Response
   ) {
     this.assertNotDemo();
@@ -135,8 +136,7 @@ export class TemplatesController {
           if (done) break;
           if (clientGone) break;
           const ok = res.write(Buffer.from(value));
-          if (!ok)
-            await new Promise<void>((resolve) => res.once("drain", resolve));
+          if (!ok) await new Promise<void>((resolve) => res.once("drain", resolve));
         }
       } catch {
         // client likely disconnected mid-write

@@ -2,11 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Boxes,
   ExternalLink,
   FileCode,
   GitBranch,
   Loader2,
   Package,
+  RefreshCw,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -109,6 +111,22 @@ export function PreviewPanel({
     };
   }, [containerPorts, serviceUrls]);
 
+  // The iframe's OWN readiness. `serviceReady` is the server's view; it flips
+  // several seconds before the browser has fetched and painted the page, and
+  // that gap is what used to show as a broken-looking blank.
+  const [frameLoaded, setFrameLoaded] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  useEffect(() => {
+    setFrameLoaded(false);
+  }, [primaryUrl, reloadKey]);
+  // The app just became ready. Anything the iframe fetched before that was at
+  // best an error page, so fetch again.
+  const wasServiceReady = useRef(serviceReady);
+  useEffect(() => {
+    if (serviceReady && !wasServiceReady.current) setReloadKey((k) => k + 1);
+    wasServiceReady.current = serviceReady;
+  }, [serviceReady]);
+
   const running = containerStatus === "running";
   const busy =
     containerStatus === "starting" ||
@@ -119,7 +137,22 @@ export function PreviewPanel({
     return <Placeholder>Start the container to see the app preview.</Placeholder>;
   }
   if (busy && !primaryUrl) {
-    return <Placeholder>Container is starting…</Placeholder>;
+    // A spinner, not a line of text: this is the first thing someone sees on a
+    // brand-new environment, and static words don't say "still working".
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+        <Loader2 className="size-6 animate-spin text-primary" />
+        <div>
+          <p className="font-mono text-sm font-medium">
+            Building the environment…
+          </p>
+          <p className="mt-1 max-w-xs text-xs text-muted-foreground">
+            Pulling images and starting containers. The preview appears here on
+            its own.
+          </p>
+        </div>
+      </div>
+    );
   }
   if (!primaryUrl) {
     return (
@@ -155,32 +188,68 @@ export function PreviewPanel({
             </span>
           )}
         </span>
-        <a
-          href={primaryUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 hover:text-foreground"
-        >
-          Open in new tab
-          <ExternalLink className="size-3" />
-        </a>
+        <span className="flex items-center gap-3">
+          {/* The iframe is kept mounted across panel switches so reopening the
+              preview is instant — which removed the only way there was to
+              force a refresh (close the panel and open it again). Hot reload
+              covers the normal case; this covers the rest: a dropped HMR
+              socket, a change HMR can't apply, a hard-reset of app state. */}
+          <button
+            type="button"
+            onClick={() => {
+              setFrameLoaded(false);
+              setReloadKey((k) => k + 1);
+            }}
+            className="inline-flex items-center gap-1 hover:text-foreground"
+            title="Reload the preview"
+          >
+            <RefreshCw className="size-3" />
+            Reload
+          </button>
+          <a
+            href={primaryUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 hover:text-foreground"
+          >
+            Open in new tab
+            <ExternalLink className="size-3" />
+          </a>
+        </span>
       </div>
       <div className="relative flex-1 min-h-0">
         <iframe
+          // Remount on reloadKey so a flip to serviceReady re-fetches instead of
+          // leaving whatever error page the iframe landed on while the app was
+          // still booting.
+          key={`${primaryUrl}:${reloadKey}`}
           src={primaryUrl}
-          className="w-full h-full bg-white"
+          onLoad={() => setFrameLoaded(true)}
+          className={cn(
+            "w-full h-full transition-opacity duration-200",
+            // White only once there is a page to show. A white rectangle in a
+            // dark UI reads as "something broke", not "loading".
+            frameLoaded ? "bg-white opacity-100" : "bg-transparent opacity-0"
+          )}
           title="Environment preview"
         />
-        {running && !serviceReady && (
+        {/* Covers BOTH waits, because the user is living through one: the
+            server saying the app isn't ready, and the iframe not having
+            painted yet. The overlay used to lift the instant `serviceReady`
+            flipped, leaving a few seconds of blank white with the browser's
+            broken-document icon — a failure at the exact moment the
+            environment first opens. */}
+        {(!serviceReady || !frameLoaded) && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background/85 backdrop-blur-sm text-center px-6">
             <Loader2 className="size-6 animate-spin text-primary" />
             <div>
-              <p className="font-mono text-sm font-medium">Service starting…</p>
+              <p className="font-mono text-sm font-medium">
+                {serviceReady ? "Loading the app…" : "Starting the app…"}
+              </p>
               <p className="text-xs text-muted-foreground mt-1 max-w-xs">
-                The container is up, but the app inside is still booting
-                (installing dependencies / first compile). This can take a
-                minute or two on first start — the preview loads automatically
-                when it’s ready.
+                {serviceReady
+                  ? "Fetching the page from your environment."
+                  : "The containers are up and the app inside is still booting — installing dependencies and compiling for the first time. This takes a few minutes on a new environment; the preview appears on its own when it's ready."}
               </p>
             </div>
           </div>
@@ -203,6 +272,8 @@ export function EnvPanel({
   serviceUrls,
   containerPorts,
   onOpenCompose,
+  onOpenSpec,
+  specServiceCount,
   onUpdated,
   pluginPrefsCount,
   pluginsEnabledCount,
@@ -222,6 +293,9 @@ export function EnvPanel({
   serviceUrls: Record<string, string> | null;
   containerPorts: Record<string, number> | null;
   onOpenCompose: () => void;
+  onOpenSpec: () => void;
+  /** null when the env isn't spec-authored. */
+  specServiceCount: number | null;
   onUpdated: () => void | Promise<void>;
   /** Total plugins installed in this workspace. 0 hides the Plugins section. */
   pluginPrefsCount: number;
@@ -727,6 +801,32 @@ export function EnvPanel({
 
       <section className="space-y-2">
         <h3 className="text-xs font-mono font-semibold uppercase tracking-wide text-muted-foreground">
+          Services
+        </h3>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onOpenSpec}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border bg-card hover:border-primary/40 text-xs font-mono transition-smooth"
+          >
+            <Boxes className="size-3.5" />
+            Services:{" "}
+            <span className="text-foreground">
+              {specServiceCount === null
+                ? "not configured"
+                : `${specServiceCount} defined`}
+            </span>
+          </button>
+        </div>
+        <p className="text-[11px] text-muted-foreground">
+          Describe what the env needs — a database, an image, a public port —
+          and WithVibe writes the compose file, wires the services together and
+          generates the passwords.
+        </p>
+      </section>
+
+      <section className="space-y-2">
+        <h3 className="text-xs font-mono font-semibold uppercase tracking-wide text-muted-foreground">
           Compose
         </h3>
         <div className="flex flex-wrap gap-2">
@@ -738,14 +838,28 @@ export function EnvPanel({
             <FileCode className="size-3.5" />
             Compose:{" "}
             <span className="text-foreground">
-              {composeFile ? "custom" : "auto-detected"}
+              {specServiceCount !== null
+                ? "generated"
+                : composeFile
+                  ? "custom"
+                  : "auto-detected"}
             </span>
           </button>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          The env picks up a compose file in this order: custom override → env
-          root → first attached repo. Need help setting one up? Ask the
-          pinned <strong>DevOps</strong>&nbsp;agent in chat — that&apos;s what it&apos;s for.
+          {specServiceCount !== null ? (
+            <>
+              Generated from the services above. Editing it by hand detaches it
+              from them, and the service list stops being the source of truth.
+            </>
+          ) : (
+            <>
+              The env picks up a compose file in this order: custom override →
+              env root → first attached repo. Need help setting one up? Ask the
+              pinned <strong>DevOps</strong>&nbsp;agent in chat — that&apos;s what
+              it&apos;s for.
+            </>
+          )}
         </p>
       </section>
 

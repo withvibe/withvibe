@@ -76,13 +76,7 @@ export class MemoryMirrorService {
       await this.writeWorkspaceInfo(memoryDir, args.workspace);
       await this.writeWorkspaceKnowledge(memoryDir, args.workspace.id);
       await this.writeEnv(memoryDir, args.env, args.enabledAgents);
-      await this.writeMembers(
-        memoryDir,
-        args.members,
-        args.speakerUserId,
-        args.cloneOwnerUserId,
-        args.workspace.id
-      );
+      await this.writeMembers(memoryDir, args.members, args.speakerUserId, args.cloneOwnerUserId, args.workspace.id);
       await this.writeAgents(memoryDir, args.enabledAgents, args.agentSkillsSummary);
       await this.writeIndex(memoryDir, args);
     } catch (err) {
@@ -123,12 +117,8 @@ Start at [INDEX.md](INDEX.md) for a quick tour of what's in this workspace.
       enabledAgents: Array<{ id: string; slug: string; name: string }>;
     }
   ): Promise<void> {
-    const memberLinks = args.members
-      .map((m) => `- [${m.name || m.email}](members/${m.id}/PROFILE.md)`)
-      .join("\n");
-    const agentLinks = args.enabledAgents
-      .map((a) => `- [${a.name}](agents/${a.id}/PERSONA.md)`)
-      .join("\n");
+    const memberLinks = args.members.map((m) => `- [${m.name || m.email}](members/${m.id}/PROFILE.md)`).join("\n");
+    const agentLinks = args.enabledAgents.map((a) => `- [${a.name}](agents/${a.id}/PERSONA.md)`).join("\n");
     const speakerNote = `This session's speaker: \`members/${args.speakerUserId}/\` (your memory notes about them are under \`members/${args.speakerUserId}/memory/\`).`;
     const cloneNote =
       args.cloneOwnerUserId && args.cloneOwnerUserId !== args.speakerUserId
@@ -178,10 +168,7 @@ ${workspace.description || "(no description)"}
     await writeFile(path.join(memoryDir, "WORKSPACE.md"), body, "utf-8");
   }
 
-  private async writeWorkspaceKnowledge(
-    memoryDir: string,
-    workspaceId: string
-  ): Promise<void> {
+  private async writeWorkspaceKnowledge(memoryDir: string, workspaceId: string): Promise<void> {
     const rows = await this.prisma.client.workspaceKnowledge.findMany({
       where: { workspaceId },
       orderBy: { createdAt: "asc" },
@@ -198,9 +185,7 @@ ${workspace.description || "(no description)"}
     await mkdir(dir, { recursive: true });
 
     const indexLines = rows.length
-      ? rows
-          .map((r) => `- [${r.title}](${r.slug}.md) — ${r.description}`)
-          .join("\n")
+      ? rows.map((r) => `- [${r.title}](${r.slug}.md) — ${r.description}`).join("\n")
       : "(none yet — save cross-env facts with `save_workspace_knowledge`)";
     await writeFile(
       path.join(dir, "INDEX.md"),
@@ -254,15 +239,9 @@ ${env.description || "(no description)"}
     await writeFile(path.join(envDir, "INFO.md"), info, "utf-8");
 
     const agentsList = enabledAgents.length
-      ? enabledAgents
-          .map((a) => `- [${a.name}](../agents/${a.id}/PERSONA.md) (\`${a.slug}\`)`)
-          .join("\n")
+      ? enabledAgents.map((a) => `- [${a.name}](../agents/${a.id}/PERSONA.md) (\`${a.slug}\`)`).join("\n")
       : "(no agents enabled in this env)";
-    await writeFile(
-      path.join(envDir, "AGENTS.md"),
-      `# Agents enabled in this env\n\n${agentsList}\n`,
-      "utf-8"
-    );
+    await writeFile(path.join(envDir, "AGENTS.md"), `# Agents enabled in this env\n\n${agentsList}\n`, "utf-8");
 
     const kRows = await this.prisma.client.envKnowledge.findMany({
       where: { envId: env.id },
@@ -279,15 +258,9 @@ ${env.description || "(no description)"}
     const kDir = path.join(envDir, "knowledge");
     await mkdir(kDir, { recursive: true });
     const kIndex = kRows.length
-      ? kRows
-          .map((r) => `- [${r.title}](${r.slug}.md) — ${r.description}`)
-          .join("\n")
+      ? kRows.map((r) => `- [${r.title}](${r.slug}.md) — ${r.description}`).join("\n")
       : "(none yet — save env-specific facts with `save_env_knowledge`)";
-    await writeFile(
-      path.join(kDir, "INDEX.md"),
-      `# Env knowledge (specific to this env)\n\n${kIndex}\n`,
-      "utf-8"
-    );
+    await writeFile(path.join(kDir, "INDEX.md"), `# Env knowledge (specific to this env)\n\n${kIndex}\n`, "utf-8");
     for (const r of kRows) {
       const body = `---
 tier: env
@@ -330,9 +303,7 @@ ${members
   .map(
     (m) =>
       `- [${m.name || m.email}](${m.id}/PROFILE.md) — ${m.email}${
-        m.positions.length
-          ? ` — ${m.positions.map(positionLabel).join(", ")}`
-          : ""
+        m.positions.length ? ` — ${m.positions.map(positionLabel).join(", ")}` : ""
       }`
   )
   .join("\n")}
@@ -342,11 +313,7 @@ ${members
     for (const m of members) {
       const userDir = path.join(membersDir, m.id);
       await mkdir(userDir, { recursive: true });
-      await writeFile(
-        path.join(userDir, "PROFILE.md"),
-        this.memberProfile(m),
-        "utf-8"
-      );
+      await writeFile(path.join(userDir, "PROFILE.md"), this.memberProfile(m), "utf-8");
     }
 
     // Speaker's own memory (always writeable by them via save_member_memory).
@@ -420,9 +387,7 @@ ${positions ? `- Role(s): ${positions}\n` : ""}${m.bio ? `\nAbout them: ${m.bio}
       : `> This is your private memory about ${displayName}. Persist new notes with \`save_member_memory\` (they will appear here on the next turn).\n\n`;
 
     const indexList = rows.length
-      ? rows
-          .map((r) => `- [${r.title}](${r.slug}.md) — ${r.description}`)
-          .join("\n")
+      ? rows.map((r) => `- [${r.title}](${r.slug}.md) — ${r.description}`).join("\n")
       : "(no notes yet)";
     await writeFile(
       path.join(dir, "README.md"),
@@ -461,10 +426,7 @@ ${r.content}
       kind: string;
       cloneForUserId: string | null;
     }>,
-    skillsSummary: Record<
-      string,
-      Array<{ slug: string; name: string; description: string; scope: string }>
-    >
+    skillsSummary: Record<string, Array<{ slug: string; name: string; description: string; scope: string }>>
   ): Promise<void> {
     const agentsDir = path.join(memoryDir, "agents");
     await mkdir(agentsDir, { recursive: true });
@@ -478,9 +440,7 @@ ${
         .map(
           (a) =>
             `- [${a.name}](${a.id}/PERSONA.md) (\`${a.slug}\`)${
-              a.kind === "member_clone"
-                ? ` — clone of member \`${a.cloneForUserId}\``
-                : ""
+              a.kind === "member_clone" ? ` — clone of member \`${a.cloneForUserId}\`` : ""
             }`
         )
         .join("\n")
@@ -515,12 +475,7 @@ ${a.systemPrompt}
 ${
   skills.length === 0
     ? "(none yet)"
-    : skills
-        .map(
-          (s) =>
-            `- **${s.name}** (\`${s.slug}\`, scope: ${s.scope}) — ${s.description}`
-        )
-        .join("\n")
+    : skills.map((s) => `- **${s.name}** (\`${s.slug}\`, scope: ${s.scope}) — ${s.description}`).join("\n")
 }
 
 Full skill bodies live under \`../../.claude/skills/\` (if materialized for this session — bound-agent sessions only).

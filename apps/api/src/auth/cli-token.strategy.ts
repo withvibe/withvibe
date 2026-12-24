@@ -22,10 +22,7 @@ export class CliTokenStrategy extends PassportStrategy(Strategy, "cli-token") {
       throw new UnauthorizedException("CLI token required");
     }
 
-    const tokenHash = crypto
-      .createHash("sha256")
-      .update(secret)
-      .digest("hex");
+    const tokenHash = crypto.createHash("sha256").update(secret).digest("hex");
 
     const row = await this.prisma.client.cliToken.findUnique({
       where: { tokenHash },
@@ -36,9 +33,7 @@ export class CliTokenStrategy extends PassportStrategy(Strategy, "cli-token") {
     }
 
     // Best-effort: bump lastUsedAt without blocking the request.
-    this.prisma.client.cliToken
-      .update({ where: { id: row.id }, data: { lastUsedAt: new Date() } })
-      .catch(() => {});
+    this.prisma.client.cliToken.update({ where: { id: row.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
 
     return { id: row.user.id, email: row.user.email };
   }

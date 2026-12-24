@@ -13,18 +13,12 @@ export class LocalEnvBundleController {
   constructor(private readonly envs: EnvsService) {}
 
   @Get(":envId/local-bundle")
-  localBundle(
-    @CurrentUser() user: AuthUser,
-    @Param("envId") envId: string
-  ) {
+  localBundle(@CurrentUser() user: AuthUser, @Param("envId") envId: string) {
     return this.envs.localBundle(user.id, envId);
   }
 
   @Get(":envId/export-readiness")
-  exportReadiness(
-    @CurrentUser() user: AuthUser,
-    @Param("envId") envId: string
-  ) {
+  exportReadiness(@CurrentUser() user: AuthUser, @Param("envId") envId: string) {
     return this.envs.exportReadiness(user.id, envId);
   }
 }

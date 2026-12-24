@@ -1,14 +1,13 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, UseGuards } from "@nestjs/common";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  Param,
-  Patch,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
+  createSessionSchema,
+  renameSessionSchema,
+  type CreateSessionDto,
+  type RenameSessionDto,
+  setModeSchema,
+  type SetModeDto,
+} from "./dto/chat.dto";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
@@ -20,11 +19,7 @@ export class SessionsController {
   constructor(private readonly sessions: SessionsService) {}
 
   @Get()
-  list(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  list(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     return this.sessions.list(user.id, workspaceId, envId);
   }
 
@@ -34,9 +29,9 @@ export class SessionsController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { title?: unknown; agentId?: unknown }
+    @Body(new ZodValidationPipe(createSessionSchema)) dto: CreateSessionDto
   ) {
-    return this.sessions.create(user.id, workspaceId, envId, body);
+    return this.sessions.create(user.id, workspaceId, envId, dto);
   }
 
   @Patch(":sessionId")
@@ -45,9 +40,20 @@ export class SessionsController {
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
     @Param("sessionId") sessionId: string,
-    @Body() body: { title?: unknown }
+    @Body(new ZodValidationPipe(renameSessionSchema)) dto: RenameSessionDto
   ) {
-    return this.sessions.rename(user.id, workspaceId, envId, sessionId, body);
+    return this.sessions.rename(user.id, workspaceId, envId, sessionId, dto);
+  }
+
+  @Patch(":sessionId/mode")
+  setMode(
+    @CurrentUser() user: AuthUser,
+    @Param("workspaceId") workspaceId: string,
+    @Param("envId") envId: string,
+    @Param("sessionId") sessionId: string,
+    @Body(new ZodValidationPipe(setModeSchema)) dto: SetModeDto
+  ) {
+    return this.sessions.setMode(user.id, workspaceId, envId, sessionId, dto.mode);
   }
 
   @Delete(":sessionId")

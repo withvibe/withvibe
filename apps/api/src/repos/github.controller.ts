@@ -10,10 +10,7 @@ export class GithubController {
   constructor(private readonly github: GithubService) {}
 
   @Get("repos")
-  repos(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string
-  ) {
+  repos(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string) {
     return this.github.listUserRepos(user.id, workspaceId);
   }
 }

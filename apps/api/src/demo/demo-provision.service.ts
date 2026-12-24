@@ -4,6 +4,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { DemoModeService } from "../common/demo-mode.service";
 import { WorkspacesService } from "../workspaces/workspaces.service";
 import { EnvsService } from "../envs/envs.service";
+import { createEnvSchema } from "../envs/dto/env.dto";
 
 /**
  * In DEMO_MODE, every fresh visitor is dropped into their OWN isolated
@@ -46,10 +47,7 @@ export class DemoProvisionService {
         where: { id: userId },
         select: { name: true, email: true },
       });
-      const owner =
-        user?.name?.trim() ||
-        user?.email?.split("@")[0]?.trim() ||
-        `user-${userId.slice(-4)}`;
+      const owner = user?.name?.trim() || user?.email?.split("@")[0]?.trim() || `user-${userId.slice(-4)}`;
       const { id: workspaceId } = await this.workspaces.create(userId, {
         name: `${owner}'s aquarium`,
       });
@@ -71,24 +69,21 @@ export class DemoProvisionService {
         return;
       }
 
-      await this.envs.create(userId, workspaceId, {
-        title: this.demo.templateSlug,
-        templateId: template.id,
-      });
+      await this.envs.create(
+        userId,
+        workspaceId,
+        createEnvSchema.parse({ title: this.demo.templateSlug, templateId: template.id })
+      );
 
       await this.prisma.client.user.update({
         where: { id: userId },
         data: { defaultWorkspaceId: workspaceId },
       });
 
-      this.logger.info(
-        `demo provision: workspace ${workspaceId} + aquarium env ready for user ${userId}`
-      );
+      this.logger.info(`demo provision: workspace ${workspaceId} + aquarium env ready for user ${userId}`);
     } catch (err) {
       this.logger.error(
-        `demo provision failed for user ${userId}: ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        `demo provision failed for user ${userId}: ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }

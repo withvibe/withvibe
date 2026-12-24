@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { Prisma } from "@withvibe/db";
 import { PrismaService } from "../prisma/prisma.service";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
@@ -34,11 +30,7 @@ export class EnvAssetsService {
     private readonly storage: StorageService
   ) {}
 
-  private async loadEnv(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ): Promise<{ assetFiles: EnvAssetMeta[] }> {
+  private async loadEnv(userId: string, workspaceId: string, envId: string): Promise<{ assetFiles: EnvAssetMeta[] }> {
     await this.access.member(userId, workspaceId);
     const env = await this.prisma.client.env.findUnique({
       where: { id: envId },
@@ -52,21 +44,12 @@ export class EnvAssetsService {
     };
   }
 
-  async list(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ): Promise<EnvAssetMeta[]> {
+  async list(userId: string, workspaceId: string, envId: string): Promise<EnvAssetMeta[]> {
     const { assetFiles } = await this.loadEnv(userId, workspaceId, envId);
     return assetFiles;
   }
 
-  async upload(
-    userId: string,
-    workspaceId: string,
-    envId: string,
-    files: UploadedFile[]
-  ): Promise<EnvAssetMeta[]> {
+  async upload(userId: string, workspaceId: string, envId: string, files: UploadedFile[]): Promise<EnvAssetMeta[]> {
     this.logger.info(
       `Asset upload: env ${envId}, ${files.length} file(s): ${files.map((f) => f.relativePath).join(", ")}`
     );
@@ -98,19 +81,14 @@ export class EnvAssetsService {
         mergedPaths.add(n.path);
         totalBytes += n.buffer.byteLength;
       } else {
-        totalBytes =
-          totalBytes - (existingByPath.get(n.path)?.size ?? 0) + n.buffer.byteLength;
+        totalBytes = totalBytes - (existingByPath.get(n.path)?.size ?? 0) + n.buffer.byteLength;
       }
     }
     if (mergedPaths.size > MAX_ENV_ASSET_FILES) {
-      throw new BadRequestException(
-        `Too many asset files — limit ${MAX_ENV_ASSET_FILES}`
-      );
+      throw new BadRequestException(`Too many asset files — limit ${MAX_ENV_ASSET_FILES}`);
     }
     if (totalBytes > MAX_ENV_ASSETS_TOTAL_BYTES) {
-      throw new BadRequestException(
-        `Total asset size would exceed ${MAX_ENV_ASSETS_TOTAL_BYTES / 1024 / 1024}MB`
-      );
+      throw new BadRequestException(`Total asset size would exceed ${MAX_ENV_ASSETS_TOTAL_BYTES / 1024 / 1024}MB`);
     }
 
     // Write to durable storage (LOCAL fs or S3 — handled by StorageService).
@@ -138,23 +116,14 @@ export class EnvAssetsService {
       data: { assetFiles: merged.length > 0 ? merged : Prisma.DbNull },
     });
 
-    this.logger.info(
-      `Env ${envId} assets: uploaded ${incoming.length} file(s), total ${merged.length}`
-    );
+    this.logger.info(`Env ${envId} assets: uploaded ${incoming.length} file(s), total ${merged.length}`);
     await this.agentSeed
       .refreshDevOpsGreetingIfUnused(envId)
-      .catch((err) =>
-        this.logger.error(`Failed to refresh greeting for env ${envId}: ${err}`)
-      );
+      .catch((err) => this.logger.error(`Failed to refresh greeting for env ${envId}: ${err}`));
     return merged;
   }
 
-  async delete(
-    userId: string,
-    workspaceId: string,
-    envId: string,
-    rawPath: string
-  ): Promise<EnvAssetMeta[]> {
+  async delete(userId: string, workspaceId: string, envId: string, rawPath: string): Promise<EnvAssetMeta[]> {
     const { assetFiles } = await this.loadEnv(userId, workspaceId, envId);
     const target = normalizeAssetPath(rawPath);
     const next = assetFiles.filter((a) => a.path !== target);
@@ -170,17 +139,12 @@ export class EnvAssetsService {
     });
     await this.agentSeed
       .refreshDevOpsGreetingIfUnused(envId)
-      .catch((err) =>
-        this.logger.error(`Failed to refresh greeting for env ${envId}: ${err}`)
-      );
+      .catch((err) => this.logger.error(`Failed to refresh greeting for env ${envId}: ${err}`));
     return next;
   }
 
   /** Re-materialize all assets on disk if the envDir was cleared (e.g. tmp wipe). */
-  async rematerialize(
-    workspaceId: string,
-    envId: string
-  ): Promise<void> {
+  async rematerialize(workspaceId: string, envId: string): Promise<void> {
     await this.storage.syncToEnvClone(workspaceId, envId);
   }
 
@@ -189,16 +153,16 @@ export class EnvAssetsService {
     const out: EnvAssetMeta[] = [];
     for (const item of raw) {
       if (!item || typeof item !== "object") continue;
-      const { path: p, size, updatedAt } = item as {
+      const {
+        path: p,
+        size,
+        updatedAt,
+      } = item as {
         path?: unknown;
         size?: unknown;
         updatedAt?: unknown;
       };
-      if (
-        typeof p === "string" &&
-        typeof size === "number" &&
-        typeof updatedAt === "string"
-      ) {
+      if (typeof p === "string" && typeof size === "number" && typeof updatedAt === "string") {
         out.push({ path: p, size, updatedAt });
       }
     }

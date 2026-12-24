@@ -20,7 +20,9 @@ import {
 } from "@/components/ui/select";
 import { RoutingModeFields, type RoutingMode } from "@/components/routing-mode-fields";
 import { BranchCombobox } from "@/components/branch-combobox";
-import { Loader2, X } from "lucide-react";
+import { useManagedOptions } from "../../_managed-compute";
+import { formatBillingMoney } from "@/lib/billing-display";
+import { Check, Loader2, X } from "lucide-react";
 import { IdeShell } from "@/components/ide-shell";
 import {
   SidebarNav,
@@ -78,6 +80,28 @@ type TemplateSummary = {
   qaBrowserMode: "sidecar" | "user_browser";
 };
 
+type ComputeTarget = "local" | "fargate";
+
+const COMPUTE_TARGET_CHOICES: {
+  id: ComputeTarget;
+  label: string;
+  hint: string;
+  available: boolean;
+}[] = [
+  {
+    id: "local",
+    label: "This server",
+    hint: "Runs on the host Docker daemon, next to the platform.",
+    available: true,
+  },
+  {
+    id: "fargate",
+    label: "AWS Fargate",
+    hint: "Isolated ECS task. Choose operator-managed or customer AWS below. Images-only compose and subdomain routing are required.",
+    available: true,
+  },
+];
+
 export default function NewEnvironmentPage(
   props: PageProps<"/workspaces/[id]/environments/new">
 ) {
@@ -101,12 +125,31 @@ export default function NewEnvironmentPage(
   const [templates, setTemplates] = useState<TemplateSummary[] | null>(null);
   const [templateId, setTemplateId] = useState<string | null>(null);
   const [templateVars, setTemplateVars] = useState<Record<string, string>>({});
-  const [routingMode, setRoutingMode] = useState<RoutingMode>("port");
+  const [requestedRoutingMode, setRoutingMode] = useState<RoutingMode>("port");
   const [routingBaseDomain, setRoutingBaseDomain] = useState("");
   const [qaBrowserMode, setQaBrowserMode] = useState<
     "sidecar" | "user_browser"
   >("sidecar");
+  // Where this env will run. Seeded from the workspace default below; the
+  // user can override per env. Unlike routing/QA mode this is not a template
+  // property — the same template can be materialized on either target.
+  const [requestedComputeTarget, setComputeTarget] = useState<ComputeTarget>("local");
+  const [fargateDestination, setFargateDestination] = useState<"byoc" | "managed">("byoc");
+  const [managedSizeId, setManagedSizeId] = useState("");
+  const { options: managedOptions, failed: managedOptionsFailed } = useManagedOptions(id);
+  const computeTarget = managedOptions?.localAllowed === false ? "fargate" : requestedComputeTarget;
+  const routingMode = computeTarget === "fargate" && !templateId ? "subdomain" : requestedRoutingMode;
+  const managedSelectionValid = Boolean(managedOptions?.ready && managedOptions.sizes.some(size => size.sizeId === managedSizeId));
   const [activeSection, setActiveSection] = useState<SectionKey>("basics");
+  // Simple mode is the default: template, name, description, done.
+  //
+  // Everything else on this page — repo selection, base branches, routing
+  // mode, compute target, custom compose — is already decided by the template.
+  // Showing those controls to someone who picked a template asks them to
+  // re-confirm choices they didn't make and can't evaluate, and the sidebar
+  // full of section checkmarks reads as "this is a long form" before they've
+  // typed anything. One-way door: advanced reveals more, never less.
+  const [advanced, setAdvanced] = useState(false);
 
   useEffect(() => {
     fetch(`/api/workspaces/${id}/repos`)
@@ -122,6 +165,15 @@ export default function NewEnvironmentPage(
       .then((r) => (r.ok ? r.json() : []))
       .then((data: TemplateSummary[]) => setTemplates(data))
       .catch(() => setTemplates([]));
+    // Seed the compute target from the workspace default. Readable by any
+    // member (getIntegrations checks membership, not admin). On failure we
+    // keep "local" — the safe, always-available target.
+    fetch(`/api/workspaces/${id}/settings/integrations`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { defaultComputeTarget?: ComputeTarget } | null) => {
+        if (data?.defaultComputeTarget) setComputeTarget(data.defaultComputeTarget);
+      })
+      .catch(() => {});
   }, [id]);
 
   const selectedTemplate =
@@ -306,13 +358,41 @@ export default function NewEnvironmentPage(
   const effectiveSection: SectionKey =
     templateId && activeSection === "advanced" ? "basics" : activeSection;
 
+  // Required template inputs still have to be collected in simple mode —
+  // skipping them would just move the failure to the API.
+  const requiredTemplateInputs = (selectedTemplate?.variables ?? []).filter(
+    (v) => v.kind === "user-input" && v.required
+  );
+  // With exactly one template there is no chooser to pick it, so select it
+  // here. Showing it as chosen while leaving `templateId` null is how the
+  // Create button ended up permanently disabled.
+  useEffect(() => {
+    if (templateId) return;
+    if (templates?.length === 1) setTemplateId(templates[0].id);
+  }, [templates, templateId]);
+
+  const simpleCanSubmit =
+    title.trim().length > 0 &&
+    !!templateId &&
+    requiredTemplateInputs.every((v) => (templateVars[v.key] ?? "").trim().length > 0);
+
   const canSubmit =
+    (computeTarget !== "fargate" || routingMode === "subdomain") &&
+    (computeTarget !== "fargate" || fargateDestination !== "managed" || managedSelectionValid) &&
     title.trim().length > 0 &&
     (templateOwnsRepos || selectedRepoIds.size > 0) &&
     (routingMode !== "subdomain" || routingBaseDomain.trim().length > 0);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (computeTarget === "fargate" && routingMode !== "subdomain") {
+      setError("AWS Fargate requires subdomain routing. Choose a template configured for subdomain routing.");
+      return;
+    }
+    if (computeTarget === "fargate" && fargateDestination === "managed" && !managedSelectionValid) {
+      setError("Managed compute is not ready or an approved size and rate have not been selected.");
+      return;
+    }
     // Demo mode: let visitors explore the whole create flow, but block the
     // actual save (the API also rejects it). Surfaces the capability without
     // letting anonymous visitors spin up arbitrary environments.
@@ -355,6 +435,8 @@ export default function NewEnvironmentPage(
         templateId,
         templateVars: templateId ? scrubbedVars : undefined,
         qaBrowserMode,
+        computeTarget,
+        ...(computeTarget === "fargate" ? { fargateDestination, ...(fargateDestination === "managed" ? { managedSizeId } : {}) } : {}),
         ...(templateId
           ? {}
           : {
@@ -399,6 +481,169 @@ export default function NewEnvironmentPage(
     router.push(`/workspaces/${id}/environments/${envId}`);
   }
 
+  if (!advanced) {
+    return (
+      <form onSubmit={handleSubmit} className="h-full overflow-auto">
+        <div className="mx-auto w-full max-w-xl p-6 sm:py-12">
+          <div className="rounded-lg border border-border/60 bg-card shadow-sm">
+            <div className="border-b border-border/60 px-6 py-5">
+              <h1 className="text-base font-medium">New environment</h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {demoMode
+                  ? "Demo — explore how environments are created (saving is disabled)."
+                  : "Pick what you're working on and give it a name. Everything else is set up for you."}
+              </p>
+            </div>
+
+            <div className="space-y-5 px-6 py-6">
+              {demoMode && (
+                <div className="rounded-md border border-primary/30 bg-primary/5 px-4 py-3 text-sm">
+                  <span className="font-medium">
+                    Demo version — creating environments is disabled.
+                  </span>{" "}
+                  <span className="text-muted-foreground">
+                    Explore the form to see how it works, then try the ready-made
+                    environment already in your workspace.
+                  </span>
+                </div>
+              )}
+              {error && (
+                <Alert variant="destructive">
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              )}
+
+              <div className="space-y-2">
+                <Label>What are you working on?</Label>
+                {templates === null ? (
+                  <Skeleton className="h-9 rounded-md" />
+                ) : templates.length === 1 ? (
+                  // One template is not a choice. A dropdown implies there is
+                  // something else behind it, and opening it to find the same
+                  // single row reads as a half-built screen. State it instead.
+                  <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-3 py-2">
+                    <Check className="size-4 shrink-0 text-primary" />
+                    <span className="text-sm font-medium">{templates[0].name}</span>
+                  </div>
+                ) : (
+                  <Select
+                    value={templateId ?? ""}
+                    onValueChange={(v) => setTemplateId(v || null)}
+                  >
+                    <SelectTrigger>
+                      <SelectValue>
+                        {selectedTemplate
+                          ? selectedTemplate.name
+                          : "Choose a template…"}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      {templates.map((t) => (
+                        <SelectItem key={t.id} value={t.id}>
+                          {t.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {selectedTemplate?.description && (
+                  <p className="text-xs text-muted-foreground">
+                    {selectedTemplate.description}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="simple-title">Name</Label>
+                <Input
+                  id="simple-title"
+                  required
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="checkout-redesign"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="simple-description">
+                  Description{" "}
+                  <span className="font-normal text-muted-foreground">
+                    (optional)
+                  </span>
+                </Label>
+                <Textarea
+                  id="simple-description"
+                  rows={3}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="What do you want to build or change?"
+                />
+              </div>
+
+              {/* Only the inputs the template author marked required. The
+                  optional ones live in advanced, where there's room to explain
+                  them. */}
+              {requiredTemplateInputs.map((v) => (
+                <div key={v.key} className="space-y-2">
+                  <Label htmlFor={`simple-tvar-${v.key}`}>
+                    {v.label || v.key}
+                  </Label>
+                  <Input
+                    id={`simple-tvar-${v.key}`}
+                    required
+                    value={templateVars[v.key] ?? ""}
+                    onChange={(e) =>
+                      setTemplateVars((prev) => ({
+                        ...prev,
+                        [v.key]: e.target.value,
+                      }))
+                    }
+                    placeholder={v.defaultValue || v.key}
+                  />
+                  {v.description && (
+                    <p className="text-xs text-muted-foreground">
+                      {v.description}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-3 border-t border-border/60 px-6 py-4">
+              <Button
+                type="button"
+                variant="outline"
+                render={<Link href={`/workspaces/${id}`} />}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="flex-1"
+                disabled={submitting || (!simpleCanSubmit && !demoMode)}
+              >
+                {submitting && <Loader2 className="size-4 animate-spin" />}
+                {submitting ? "Creating…" : "Create environment"}
+              </Button>
+            </div>
+          </div>
+
+          {/* The escape hatch, deliberately quiet: anyone who needs it knows
+              the words, and anyone who doesn't shouldn't be invited in. */}
+          <div className="mt-4 text-center">
+            <button
+              type="button"
+              onClick={() => setAdvanced(true)}
+              className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground"
+            >
+              Set up manually instead — repos, branches, custom compose
+            </button>
+          </div>
+        </div>
+      </form>
+    );
+  }
+
   return (
     <form onSubmit={handleSubmit} className="h-full">
       <IdeShell
@@ -412,6 +657,14 @@ export default function NewEnvironmentPage(
                   : "A self-contained piece of work — a feature, a fix, an experiment."}
               </div>
             </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setAdvanced(false)}
+            >
+              Simple setup
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -500,6 +753,31 @@ export default function NewEnvironmentPage(
                 hasTemplate={!!selectedTemplate}
                 qaBrowserMode={qaBrowserMode}
                 setQaBrowserMode={setQaBrowserMode}
+                computeTarget={computeTarget}
+                setComputeTarget={target => {
+                  setComputeTarget(target);
+                  if (target === "fargate" && !selectedTemplate) setRoutingMode("subdomain");
+                }}
+                localAllowed={managedOptions?.localAllowed !== false}
+                destinationControl={computeTarget === "fargate" ? <fieldset className="space-y-3 rounded-md border border-border/60 bg-card/30 p-4">
+                  <legend className="px-1 font-mono text-sm">AWS execution destination</legend>
+                  <p className="text-xs text-muted-foreground">Fixed after creation. Each environment can use a different destination.</p>
+                  <label className="flex gap-2 text-sm"><input type="radio" name="fargate-destination" checked={fargateDestination === "byoc"} onChange={() => setFargateDestination("byoc")} />Customer AWS (BYOC)</label>
+                  <p className="text-xs text-muted-foreground">Your connected AWS account pays AWS directly. WithVibe compute charge is zero; platform subscription is separate.</p>
+                  {(managedOptions || managedOptionsFailed) && <>
+                    <label className="flex gap-2 text-sm"><input type="radio" name="fargate-destination" checked={fargateDestination === "managed"} onChange={() => setFargateDestination("managed")} />WithVibe-managed AWS{managedOptions?.ready ? "" : " — starts blocked"}</label>
+                    {!managedOptions?.ready && <p role="status" className="text-xs text-amber-500">{managedOptions?.reasons.length ? managedOptions.reasons.map(reason => reason.replaceAll("_", " ")).join(" · ") : "Managed configuration or approved pricing is unavailable."}</p>}
+                    {fargateDestination === "managed" && <>
+                      {managedOptions?.internalTest && <p className="text-xs text-amber-500">Operator-scoped internal test; no real customer charges.</p>}
+                      <label className="block text-xs">Approved size and rate<select className="mt-2 block w-full rounded-md border border-border bg-background p-2" value={managedSizeId} onChange={event => setManagedSizeId(event.target.value)} disabled={!managedOptions?.ready}>
+                        <option value="">{managedOptions?.sizes.length ? "Select a size" : "No approved sizes / rates configured"}</option>
+                        {managedOptions?.sizes.map(size => <option key={size.sizeId} value={size.sizeId}>{size.sizeId} · {size.cpu / 1024} vCPU · {size.memoryMiB} MiB · {formatBillingMoney(size.microMinorPerMinute, size.currency)} / min</option>)}
+                      </select></label>
+                      <p className="text-xs text-muted-foreground">Runtime estimates use provider-confirmed running time, including while your browser is closed. Late events can change estimates. Customer compute billing remains disabled during the internal test. Your AI key is separate.</p>
+                      <p className="text-xs text-muted-foreground">Storage: {managedOptions?.storagePolicy ?? "Not configured; persistence and storage allowance are unconfirmed."}</p>
+                    </>}
+                  </>}
+                </fieldset> : null}
                 routingMode={routingMode}
                 routingBaseDomain={routingBaseDomain}
                 onRoutingChange={({ routingMode: m, routingBaseDomain: b }) => {
@@ -861,6 +1139,10 @@ function RuntimeSection({
   hasTemplate,
   qaBrowserMode,
   setQaBrowserMode,
+  computeTarget,
+  setComputeTarget,
+  destinationControl,
+  localAllowed,
   routingMode,
   routingBaseDomain,
   onRoutingChange,
@@ -868,6 +1150,10 @@ function RuntimeSection({
   hasTemplate: boolean;
   qaBrowserMode: "sidecar" | "user_browser";
   setQaBrowserMode: (v: "sidecar" | "user_browser") => void;
+  computeTarget: ComputeTarget;
+  setComputeTarget: (v: ComputeTarget) => void;
+  destinationControl: React.ReactNode;
+  localAllowed: boolean;
   routingMode: RoutingMode;
   routingBaseDomain: string;
   onRoutingChange: (next: {
@@ -879,9 +1165,51 @@ function RuntimeSection({
     <section>
       <SectionHeader
         title="Runtime"
-        description="How the env is reached and where the QA agent runs its browser."
+        description="Where the env runs, how it's reached, and where the QA agent runs its browser."
       />
       <div className="space-y-6">
+        <div className="space-y-3 rounded-md border border-border/60 bg-card/30 p-4">
+          <div>
+            <Label className="font-mono text-sm">Compute target</Label>
+            <p className="text-xs text-muted-foreground mt-1">
+              Where this env&apos;s containers run. Fixed once the env is
+              created — pre-selected from the workspace default.
+            </p>
+          </div>
+          <div className="space-y-2">
+            {COMPUTE_TARGET_CHOICES.map((opt) => (
+              <label
+                key={opt.id}
+                className={`flex items-start gap-3 text-xs ${
+                  opt.available && (opt.id !== "local" || localAllowed)
+                    ? "cursor-pointer"
+                    : "cursor-not-allowed opacity-60"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="compute-target"
+                  value={opt.id}
+                  checked={computeTarget === opt.id}
+                  onChange={() => setComputeTarget(opt.id)}
+                  disabled={!opt.available || (opt.id === "local" && !localAllowed)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="font-mono">{opt.label}</span>
+                  {!opt.available && (
+                    <span className="ml-1.5 text-muted-foreground">(soon)</span>
+                  )}
+                  <span className="block text-muted-foreground mt-0.5">
+                    {opt.hint}
+                    {opt.id === "local" && !localAllowed && " Local compute is not allowed for this workspace."}
+                  </span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+        {destinationControl}
         <div className="space-y-3 rounded-md border border-border/60 bg-card/30 p-4">
           <div>
             <Label className="font-mono text-sm">QA browser</Label>
@@ -952,12 +1280,14 @@ function RuntimeSection({
             routingBaseDomain={routingBaseDomain}
             onChange={onRoutingChange}
             disabled={hasTemplate}
+            portDisabled={computeTarget === "fargate"}
             disabledReason={
               hasTemplate
                 ? "Set by the selected template — can't be changed per-env."
                 : undefined
             }
           />
+          {computeTarget === "fargate" && hasTemplate && routingMode !== "subdomain" && <p role="alert" className="text-xs text-amber-500">This template uses Port routing and cannot run on Fargate. Choose a template with Subdomain routing.</p>}
         </div>
       </div>
     </section>

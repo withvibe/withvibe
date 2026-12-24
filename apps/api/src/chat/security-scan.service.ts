@@ -10,13 +10,7 @@ import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
  * the UI's progress bar (apps/web .../_security-panel.tsx). Order matters —
  * the UI advances the bar by index.
  */
-export const SECURITY_SCAN_PHASES = [
-  "collect",
-  "secrets",
-  "deps",
-  "code",
-  "report",
-] as const;
+export const SECURITY_SCAN_PHASES = ["collect", "secrets", "deps", "code", "report"] as const;
 
 /**
  * The kickoff message we post (as the user) into the Security agent's
@@ -90,11 +84,7 @@ export class SecurityScanService {
     private readonly messages: MessagesService
   ) {}
 
-  private async assertEnv(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ) {
+  private async assertEnv(userId: string, workspaceId: string, envId: string) {
     await this.access.member(userId, workspaceId);
     const env = await this.prisma.client.env.findUnique({
       where: { id: envId },
@@ -116,9 +106,7 @@ export class SecurityScanService {
     envId: string
   ): Promise<{ sessionId: string; agentId: string }> {
     // Idempotent — also backfills any newly-added Security seed skills.
-    const { id: agentId } = await this.agentSeed.ensureSecurityAgent(
-      workspaceId
-    );
+    const { id: agentId } = await this.agentSeed.ensureSecurityAgent(workspaceId);
 
     const existing = await this.prisma.client.chatSession.findFirst({
       where: { envId, userId, agentId },
@@ -144,9 +132,7 @@ export class SecurityScanService {
     envId: string
   ): Promise<{ sessionId: string | null; agentId: string }> {
     await this.assertEnv(userId, workspaceId, envId);
-    const { id: agentId } = await this.agentSeed.ensureSecurityAgent(
-      workspaceId
-    );
+    const { id: agentId } = await this.agentSeed.ensureSecurityAgent(workspaceId);
     const existing = await this.prisma.client.chatSession.findFirst({
       where: { envId, userId, agentId },
       orderBy: { createdAt: "asc" },
@@ -160,27 +146,11 @@ export class SecurityScanService {
    * agent session and return the sessionId. The caller subscribes to the
    * run via the existing `/messages/active-run/stream` endpoint.
    */
-  async start(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ): Promise<{ sessionId: string }> {
+  async start(userId: string, workspaceId: string, envId: string): Promise<{ sessionId: string }> {
     await this.assertEnv(userId, workspaceId, envId);
-    const { sessionId } = await this.ensureSession(
-      userId,
-      workspaceId,
-      envId
-    );
-    await this.messages.startSessionTurn(
-      userId,
-      workspaceId,
-      envId,
-      sessionId,
-      buildKickoffPrompt()
-    );
-    this.logger.info(
-      `Security scan started: env=${envId} session=${sessionId} user=${userId}`
-    );
+    const { sessionId } = await this.ensureSession(userId, workspaceId, envId);
+    await this.messages.startSessionTurn(userId, workspaceId, envId, sessionId, buildKickoffPrompt());
+    this.logger.info(`Security scan started: env=${envId} session=${sessionId} user=${userId}`);
     return { sessionId };
   }
 }

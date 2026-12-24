@@ -12,15 +12,14 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { FilesInterceptor } from "@nestjs/platform-express";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { interruptSchema, postMessageSchema, type InterruptDto, type PostMessageDto } from "./dto/chat.dto";
 import type { Response } from "express";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { MessagesService } from "./messages.service";
-import {
-  MAX_ATTACHMENT_FILES,
-  MAX_ATTACHMENT_FILE_BYTES,
-} from "./attachments.constants";
+import { MAX_ATTACHMENT_FILES, MAX_ATTACHMENT_FILE_BYTES } from "./attachments.constants";
 
 @Controller("workspaces/:workspaceId/envs/:envId/messages")
 @UseGuards(JwtAuthGuard)
@@ -61,17 +60,11 @@ export class MessagesController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { content?: unknown; sessionId?: unknown },
+    @Body(new ZodValidationPipe(postMessageSchema)) dto: PostMessageDto,
     @UploadedFiles() files: Express.Multer.File[] | undefined,
     @Res() res: Response
   ) {
-    const stream = await this.messages.postMessage(
-      user.id,
-      workspaceId,
-      envId,
-      body,
-      files ?? []
-    );
+    const stream = await this.messages.postMessage(user.id, workspaceId, envId, dto, files ?? []);
     this.pipeSse(stream, res);
   }
 
@@ -108,12 +101,7 @@ export class MessagesController {
     if (!sessionId) {
       throw new BadRequestException("sessionId query param is required");
     }
-    const stream = await this.messages.subscribeActiveRun(
-      user.id,
-      workspaceId,
-      envId,
-      sessionId
-    );
+    const stream = await this.messages.subscribeActiveRun(user.id, workspaceId, envId, sessionId);
     this.pipeSse(stream, res);
   }
 
@@ -127,13 +115,9 @@ export class MessagesController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { sessionId?: unknown }
+    @Body(new ZodValidationPipe(interruptSchema)) dto: InterruptDto
   ) {
-    const sessionId = typeof body.sessionId === "string" ? body.sessionId : null;
-    if (!sessionId) {
-      throw new BadRequestException("sessionId is required");
-    }
-    return this.messages.interrupt(user.id, workspaceId, envId, sessionId);
+    return this.messages.interrupt(user.id, workspaceId, envId, dto.sessionId);
   }
 
   /**

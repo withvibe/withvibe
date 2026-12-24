@@ -1,16 +1,10 @@
 import { Injectable } from "@nestjs/common";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
-import { DockerService } from "./docker.service";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import { EnvComputeService } from "../compute/env-compute.service";
+import { EnvLogBufferService } from "../compute/env-log-buffer.service";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 type EnvStatusRow = {
@@ -45,9 +39,7 @@ const LOGS_SHAPE = {
     .min(500)
     .max(40000)
     .optional()
-    .describe(
-      "Maximum characters to return from the tail. Defaults to 8000. Bump up if the error looks truncated."
-    ),
+    .describe("Maximum characters to return from the tail. Defaults to 8000. Bump up if the error looks truncated."),
 };
 
 const SERVICE_LOGS_SHAPE = {
@@ -86,13 +78,13 @@ const DESCRIPTIONS = {
 };
 
 /**
- * MCP server exposing the env's docker-compose lifecycle to chat agents
- * (the built-in DevOps persona in particular). Every tool is a thin wrapper
- * around DockerService, so:
+ * MCP server exposing the env's lifecycle to chat agents (the built-in
+ * DevOps persona in particular). Every tool is a thin wrapper around the
+ * env's compute driver (local docker today, Fargate later), so:
  *
- *   - logs flow through DockerService.pushLog → same log buffer the UI
- *     streams via SSE; the user sees exactly what the agent triggered.
- *   - the docker project name is identical to what Start / Stop / Rebuild
+ *   - logs flow into the shared EnvLogBufferService → same log buffer the
+ *     UI streams via SSE; the user sees exactly what the agent triggered.
+ *   - the lifecycle actions are identical to what Start / Stop / Rebuild
  *     buttons use, so parallel runs can't collide on host ports.
  *
  * The agent is meant to use these instead of shelling out to `docker compose`
@@ -104,7 +96,8 @@ export class DockerMcpService {
     @InjectPinoLogger(DockerMcpService.name)
     private readonly logger: PinoLogger,
     private readonly prisma: PrismaService,
-    private readonly docker: DockerService
+    private readonly compute: EnvComputeService,
+    private readonly logBuffer: EnvLogBufferService
   ) {}
 
   describeMcpServer(envId: string): McpServerSpec {
@@ -115,7 +108,7 @@ export class DockerMcpService {
       inputShape: {} as Record<string, never>,
       async handler() {
         self.logger.info(`[docker-mcp] start_env(${envId})`);
-        await self.docker.startEnvironment(envId);
+        await (await self.compute.driverFor(envId)).startEnvironment(envId);
         return {
           content: [
             {
@@ -133,7 +126,7 @@ export class DockerMcpService {
       inputShape: {} as Record<string, never>,
       async handler() {
         self.logger.info(`[docker-mcp] stop_env(${envId})`);
-        await self.docker.stopEnvironment(envId);
+        await (await self.compute.driverFor(envId)).stopEnvironment(envId);
         return {
           content: [
             {
@@ -151,7 +144,7 @@ export class DockerMcpService {
       inputShape: {} as Record<string, never>,
       async handler() {
         self.logger.info(`[docker-mcp] rebuild_env(${envId})`);
-        await self.docker.rebuildEnvironment(envId);
+        await (await self.compute.driverFor(envId)).rebuildEnvironment(envId);
         return {
           content: [
             {
@@ -183,23 +176,17 @@ export class DockerMcpService {
             isError: true,
           };
         }
-        const { containers } = await self.docker.listEnvContainers(envId);
+        const { containers } = await (await self.compute.driverFor(envId)).listEnvContainers(envId);
         const lines = [
           `status: ${env.containerStatus}`,
           env.containerError ? `error: ${env.containerError}` : null,
-          env.containerPorts &&
-          typeof env.containerPorts === "object" &&
-          Object.keys(env.containerPorts).length > 0
+          env.containerPorts && typeof env.containerPorts === "object" && Object.keys(env.containerPorts).length > 0
             ? `published ports: ${JSON.stringify(env.containerPorts)}`
             : null,
-          env.lastContainerAt
-            ? `last lifecycle event: ${env.lastContainerAt.toISOString()}`
-            : null,
+          env.lastContainerAt ? `last lifecycle event: ${env.lastContainerAt.toISOString()}` : null,
           containers.length === 0
             ? `containers: (none)`
-            : `containers:\n${containers
-                .map((c) => `  - ${c.name} [${c.status}] image=${c.image}`)
-                .join("\n")}`,
+            : `containers:\n${containers.map((c) => `  - ${c.name} [${c.status}] image=${c.image}`).join("\n")}`,
         ].filter(Boolean);
         return {
           content: [{ type: "text" as const, text: lines.join("\n") }],
@@ -230,9 +217,7 @@ export class DockerMcpService {
           })) as EnvStatusRow | null;
           if (!last) {
             return {
-              content: [
-                { type: "text" as const, text: `Env ${envId} not found.` },
-              ],
+              content: [{ type: "text" as const, text: `Env ${envId} not found.` }],
               isError: true,
             };
           }
@@ -272,10 +257,7 @@ export class DockerMcpService {
       inputShape: LOGS_SHAPE,
       async handler(raw) {
         const input = z.object(LOGS_SHAPE).parse(raw);
-        const snapshot = self.docker.getLogBufferSnapshot(
-          envId,
-          input.maxChars ?? 8000
-        );
+        const snapshot = self.logBuffer.snapshot(envId, input.maxChars ?? 8000);
         if (!snapshot) {
           return {
             content: [
@@ -299,14 +281,8 @@ export class DockerMcpService {
       async handler(raw) {
         const input = z.object(SERVICE_LOGS_SHAPE).parse(raw);
         const tail = input.tail ?? 200;
-        self.logger.info(
-          `[docker-mcp] get_env_service_logs(${envId}, service=${input.service}, tail=${tail})`
-        );
-        const result = await self.docker.getServiceLogs(
-          envId,
-          input.service,
-          tail
-        );
+        self.logger.info(`[docker-mcp] get_env_service_logs(${envId}, service=${input.service}, tail=${tail})`);
+        const result = await (await self.compute.driverFor(envId)).getServiceLogs(envId, input.service, tail);
         if (!result.ok) {
           const hint =
             result.knownServices.length > 0
@@ -335,15 +311,7 @@ export class DockerMcpService {
     return {
       name: "withvibe-docker",
       version: "1.0.0",
-      tools: [
-        startEnv,
-        stopEnv,
-        rebuildEnv,
-        getEnvStatus,
-        waitForEnvStatus,
-        getEnvLogs,
-        getEnvServiceLogs,
-      ],
+      tools: [startEnv, stopEnv, rebuildEnv, getEnvStatus, waitForEnvStatus, getEnvLogs, getEnvServiceLogs],
     };
   }
 
@@ -352,9 +320,7 @@ export class DockerMcpService {
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 }

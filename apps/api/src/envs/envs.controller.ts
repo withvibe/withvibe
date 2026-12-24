@@ -1,19 +1,10 @@
-import {
-  Body,
-  Controller,
-  Delete,
-  Get,
-  HttpCode,
-  Param,
-  Patch,
-  Post,
-  Query,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { EnvsService } from "./envs.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { createEnvSchema, updateEnvSchema, type CreateEnvDto, type UpdateEnvDto } from "./dto/env.dto";
 
 @Controller("workspaces/:workspaceId/envs")
 @UseGuards(JwtAuthGuard)
@@ -21,10 +12,7 @@ export class EnvsController {
   constructor(private readonly envs: EnvsService) {}
 
   @Get()
-  list(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string
-  ) {
+  list(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string) {
     return this.envs.list(user.id, workspaceId);
   }
 
@@ -33,26 +21,13 @@ export class EnvsController {
   create(
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
-    @Body()
-    body: {
-      title?: unknown;
-      description?: unknown;
-      repos?: unknown;
-      composeFile?: unknown;
-      templateId?: unknown;
-      templateVars?: unknown;
-      qaBrowserMode?: unknown;
-    }
+    @Body(new ZodValidationPipe(createEnvSchema)) dto: CreateEnvDto
   ) {
-    return this.envs.create(user.id, workspaceId, body);
+    return this.envs.create(user.id, workspaceId, dto);
   }
 
   @Get(":envId")
-  detail(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  detail(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     return this.envs.detail(user.id, workspaceId, envId);
   }
 
@@ -61,20 +36,9 @@ export class EnvsController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body()
-    body: {
-      title?: unknown;
-      description?: unknown;
-      status?: unknown;
-      composeFile?: unknown;
-      repos?: unknown;
-      chatEngine?: unknown;
-      qaBrowserMode?: unknown;
-      modelChoice?: unknown;
-      sandboxBypass?: unknown;
-    }
+    @Body(new ZodValidationPipe(updateEnvSchema)) dto: UpdateEnvDto
   ) {
-    return this.envs.update(user.id, workspaceId, envId, body);
+    return this.envs.update(user.id, workspaceId, envId, dto);
   }
 
   @Delete(":envId")

@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import Anthropic from "@anthropic-ai/sdk";
+import { createAnthropicClient } from "../common/anthropic-client";
 import { PrismaService } from "../prisma/prisma.service";
 import { positionLabel } from "@withvibe/db";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
@@ -23,10 +23,7 @@ export class CloneSeedService {
     private readonly prisma: PrismaService
   ) {}
 
-  async generate(opts: {
-    userId: string;
-    workspaceId: string;
-  }): Promise<CloneSeed> {
+  async generate(opts: { userId: string; workspaceId: string }): Promise<CloneSeed> {
     const user = await this.prisma.client.user.findUnique({
       where: { id: opts.userId },
       select: {
@@ -49,9 +46,8 @@ export class CloneSeedService {
       where: { id: opts.workspaceId },
       select: { anthropicApiKey: true },
     });
-    const apiKey =
-      workspace?.anthropicApiKey || process.env.ANTHROPIC_API_KEY;
-    if (!apiKey || apiKey.startsWith("sk-ant-oat")) return fallback;
+    const apiKey = workspace?.anthropicApiKey || process.env.ANTHROPIC_API_KEY;
+    if (!apiKey) return fallback;
 
     // Collect recent messages by this user in this workspace.
     const msgs = await this.prisma.client.message.findMany({
@@ -103,18 +99,14 @@ export class CloneSeedService {
       `Do NOT fabricate details not supported by the profile or messages. Prefer conservative, honest language. Do NOT default to developer tone unless the role is engineering.>`;
 
     try {
-      const client = new Anthropic({ apiKey });
+      const client = createAnthropicClient(apiKey);
       const response = await client.messages.create({
         model: "claude-haiku-4-5-20251001",
         max_tokens: 900,
         messages: [{ role: "user", content: prompt }],
       });
       const text = response.content
-        .map((b) =>
-          (b as { type: string; text?: string }).type === "text"
-            ? (b as { text?: string }).text || ""
-            : ""
-        )
+        .map((b) => ((b as { type: string; text?: string }).type === "text" ? (b as { text?: string }).text || "" : ""))
         .join("")
         .trim();
       const parsed = this.parseSections(text);
@@ -130,12 +122,8 @@ export class CloneSeedService {
     }
   }
 
-  private parseSections(
-    text: string
-  ): { description: string; systemPrompt: string } | null {
-    const descMatch = text.match(
-      /===DESCRIPTION===\s*([\s\S]*?)\s*===SYSTEMPROMPT===/
-    );
+  private parseSections(text: string): { description: string; systemPrompt: string } | null {
+    const descMatch = text.match(/===DESCRIPTION===\s*([\s\S]*?)\s*===SYSTEMPROMPT===/);
     const promptMatch = text.match(/===SYSTEMPROMPT===\s*([\s\S]*?)\s*$/);
     if (!descMatch || !promptMatch) return null;
     return {

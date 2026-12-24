@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { ContainerStatus } from "../compute/container-status";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { PrismaService } from "../prisma/prisma.service";
@@ -18,15 +19,11 @@ const DEFAULT_IMAGE = `withvibe-qa-browser:${IMAGE_TAG}`;
 // Where to fetch the image from when it isn't present locally. The published
 // images are public, so the default works for every from-registry install
 // without extra configuration; override for a private fork/mirror.
-const IMAGE_NAMESPACE =
-  process.env.WITHVIBE_IMAGE_NAMESPACE?.trim().replace(/\/+$/, "") ||
-  "ghcr.io/withvibe";
+const IMAGE_NAMESPACE = process.env.WITHVIBE_IMAGE_NAMESPACE?.trim().replace(/\/+$/, "") || "ghcr.io/withvibe";
 const VNC_INTERNAL_PORT = 7900;
 const CDP_INTERNAL_PORT = 9222;
 
-type StartResult =
-  | { ok: true; containerId: string; cdpPort: number; vncPort: number }
-  | { ok: false; error: string };
+type StartResult = { ok: true; containerId: string; cdpPort: number; vncPort: number } | { ok: false; error: string };
 
 @Injectable()
 export class BrowserSidecarService {
@@ -122,11 +119,7 @@ export class BrowserSidecarService {
         qaBrowserStatus: true,
       },
     });
-    if (
-      !env?.qaBrowserContainerId ||
-      !env.qaBrowserCdpPort ||
-      env.qaBrowserStatus !== "running"
-    ) {
+    if (!env?.qaBrowserContainerId || !env.qaBrowserCdpPort || env.qaBrowserStatus !== "running") {
       return null;
     }
     if (!(await this.containerAlive(env.qaBrowserContainerId))) {
@@ -151,9 +144,7 @@ export class BrowserSidecarService {
     if (inContainer) {
       const ip = await this.containerIpOnWithvibe(env.qaBrowserContainerId);
       if (ip) return `http://${ip}:${CDP_INTERNAL_PORT}`;
-      this.logger.warn(
-        "QA browser not on withvibe network — falling back to host loopback (Chrome may reject)."
-      );
+      this.logger.warn("QA browser not on withvibe network — falling back to host loopback (Chrome may reject).");
     }
     return `http://127.0.0.1:${env.qaBrowserCdpPort}`;
   }
@@ -176,11 +167,7 @@ export class BrowserSidecarService {
         qaBrowserStatus: true,
       },
     });
-    if (
-      !env?.qaBrowserContainerId ||
-      !env.qaBrowserVncPort ||
-      env.qaBrowserStatus !== "running"
-    ) {
+    if (!env?.qaBrowserContainerId || !env.qaBrowserVncPort || env.qaBrowserStatus !== "running") {
       return null;
     }
     if (!(await this.containerAlive(env.qaBrowserContainerId))) {
@@ -190,16 +177,12 @@ export class BrowserSidecarService {
     if (inContainer) {
       const ip = await this.containerIpOnWithvibe(env.qaBrowserContainerId);
       if (ip) return `${ip}:${VNC_INTERNAL_PORT}`;
-      this.logger.warn(
-        "QA browser not on withvibe network — falling back to host loopback for noVNC."
-      );
+      this.logger.warn("QA browser not on withvibe network — falling back to host loopback for noVNC.");
     }
     return `127.0.0.1:${env.qaBrowserVncPort}`;
   }
 
-  private async containerIpOnWithvibe(
-    containerId: string
-  ): Promise<string | null> {
+  private async containerIpOnWithvibe(containerId: string): Promise<string | null> {
     try {
       const { stdout } = await exec("docker", [
         "inspect",
@@ -238,19 +221,14 @@ export class BrowserSidecarService {
     });
     if (!env) return { ok: false, error: "Env not found" };
 
-    if (env.containerStatus !== "running") {
+    if (env.containerStatus !== ContainerStatus.Running) {
       return {
         ok: false,
-        error:
-          "Env must be running before starting the QA browser — start the env first.",
+        error: "Env must be running before starting the QA browser — start the env first.",
       };
     }
 
-    if (
-      env.qaBrowserContainerId &&
-      env.qaBrowserCdpPort &&
-      env.qaBrowserVncPort
-    ) {
+    if (env.qaBrowserContainerId && env.qaBrowserCdpPort && env.qaBrowserVncPort) {
       const alive = await this.containerAlive(env.qaBrowserContainerId);
       if (alive) {
         return {
@@ -321,8 +299,7 @@ export class BrowserSidecarService {
         { timeout: 120_000 }
       );
       const containerId = cidRaw.trim();
-      if (!containerId)
-        throw new Error("docker run returned empty container id");
+      if (!containerId) throw new Error("docker run returned empty container id");
 
       // Also attach to the api's compose network so the api can reach CDP by
       // container IP. Chrome's CDP HTTP discovery rejects Host headers that
@@ -330,21 +307,12 @@ export class BrowserSidecarService {
       // container IP on a shared network gives us an IP that Chrome accepts.
       // Best-effort: failure here just falls back to the host-loopback path,
       // which works on dev installs where the api runs on the host.
-      await exec("docker", ["network", "connect", "withvibe", containerId])
-        .catch((e) =>
-          this.logger.warn(
-            `Could not attach QA browser to withvibe network: ${(e as Error).message}`
-          )
-        );
+      await exec("docker", ["network", "connect", "withvibe", containerId]).catch((e) =>
+        this.logger.warn(`Could not attach QA browser to withvibe network: ${(e as Error).message}`)
+      );
 
-      const vncPort = await this.resolvePublishedPort(
-        containerId,
-        VNC_INTERNAL_PORT
-      );
-      const cdpPort = await this.resolvePublishedPort(
-        containerId,
-        CDP_INTERNAL_PORT
-      );
+      const vncPort = await this.resolvePublishedPort(containerId, VNC_INTERNAL_PORT);
+      const cdpPort = await this.resolvePublishedPort(containerId, CDP_INTERNAL_PORT);
       if (!vncPort || !cdpPort) {
         await this.hardStop(containerId).catch(() => {});
         throw new Error("Failed to resolve QA browser published ports");
@@ -414,14 +382,7 @@ export class BrowserSidecarService {
     try {
       const { stdout } = await exec(
         "docker",
-        [
-          "network",
-          "ls",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-          "--format",
-          "{{.Name}}",
-        ],
+        ["network", "ls", "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Name}}"],
         { timeout: 10_000 }
       );
       const names = stdout
@@ -436,16 +397,9 @@ export class BrowserSidecarService {
     }
   }
 
-  private async resolvePublishedPort(
-    containerId: string,
-    internalPort: number
-  ): Promise<number | null> {
+  private async resolvePublishedPort(containerId: string, internalPort: number): Promise<number | null> {
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["port", containerId, String(internalPort)],
-        { timeout: 10_000 }
-      );
+      const { stdout } = await exec("docker", ["port", containerId, String(internalPort)], { timeout: 10_000 });
       for (const line of stdout.split("\n")) {
         const match = line.match(/:(\d+)$/);
         if (match) return Number(match[1]);
@@ -458,11 +412,7 @@ export class BrowserSidecarService {
 
   private async containerAlive(containerId: string): Promise<boolean> {
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["inspect", "-f", "{{.State.Running}}", containerId],
-        { timeout: 5_000 }
-      );
+      const { stdout } = await exec("docker", ["inspect", "-f", "{{.State.Running}}", containerId], { timeout: 5_000 });
       return stdout.trim() === "true";
     } catch {
       return false;

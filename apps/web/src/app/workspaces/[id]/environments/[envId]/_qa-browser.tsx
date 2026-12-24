@@ -17,6 +17,8 @@ type Status = {
   status: "stopped" | "starting" | "running" | "error" | string;
   port: number | null;
   viewerUrl: string | null;
+  /** Short id of the container currently serving the viewer, or null. */
+  sidecarId?: string | null;
   error: string | null;
 };
 
@@ -53,11 +55,23 @@ export function QaBrowserPanel({
   containerRunning: boolean;
   qaBrowserMode: "sidecar" | "user_browser";
 }) {
+  // Mode routing only — hooks live in the mode components so the early
+  // return can't change hook order between renders (rules-of-hooks).
   if (qaBrowserMode === "user_browser") {
-    return (
-      <UserBrowserPanel workspaceId={workspaceId} envId={envId} />
-    );
+    return <UserBrowserPanel workspaceId={workspaceId} envId={envId} />;
   }
+  return <SidecarBrowserPanel workspaceId={workspaceId} envId={envId} containerRunning={containerRunning} />;
+}
+
+function SidecarBrowserPanel({
+  workspaceId,
+  envId,
+  containerRunning,
+}: {
+  workspaceId: string;
+  envId: string;
+  containerRunning: boolean;
+}) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [acting, setActing] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -112,11 +126,17 @@ export function QaBrowserPanel({
     // Re-poll while transitional so the iframe appears as soon as the
     // sidecar is ready. The interval stays cheap (1.5s) but only re-fetches
     // when we know the sidecar is in flight.
+    // While the sidecar is in flight, poll fast so the iframe appears the
+    // moment it is ready. Once it is running, keep a slow poll going: the
+    // sidecar can die or be restarted underneath us, and the panel used to
+    // keep reporting "running" over a viewer that had long since given up.
+    let ticks = 0;
     const t = setInterval(() => {
+      ticks++;
       setState((cur) => {
-        if (cur.kind === "ok" && cur.status.status === "starting") {
-          load();
-        }
+        if (cur.kind !== "ok") return cur;
+        if (cur.status.status === "starting") load();
+        else if (ticks % 8 === 0) load();
         return cur;
       });
     }, 1500);
@@ -245,6 +265,10 @@ export function QaBrowserPanel({
           </Placeholder>
         ) : state.status.status === "running" && state.status.viewerUrl ? (
           <iframe
+            // Keyed on the URL, which carries the sidecar id: a restarted
+            // sidecar is a different key, so React mounts a fresh iframe
+            // instead of leaving the dead one on screen.
+            key={state.status.viewerUrl}
             src={state.status.viewerUrl}
             className="w-full h-full border-0"
             title="QA Browser"

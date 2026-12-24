@@ -1,15 +1,8 @@
-import {
-  Injectable,
-  OnApplicationBootstrap,
-  OnModuleDestroy,
-} from "@nestjs/common";
+import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from "@nestjs/common";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 import { SocketModeClient } from "@slack/socket-mode";
 import { PrismaService } from "../prisma/prisma.service";
-import {
-  SlackEventHandlerService,
-  type SlackMessageEvent,
-} from "./slack-event-handler.service";
+import { SlackEventHandlerService, type SlackMessageEvent } from "./slack-event-handler.service";
 
 /**
  * Owns one Socket Mode connection per workspace with both Slack tokens set
@@ -33,9 +26,7 @@ import {
  * SlackEventHandlerService.
  */
 @Injectable()
-export class SlackSocketService
-  implements OnApplicationBootstrap, OnModuleDestroy
-{
+export class SlackSocketService implements OnApplicationBootstrap, OnModuleDestroy {
   // workspaceId → live client. Absence means "not connected" — either no
   // tokens, or the start() call hasn't returned yet.
   private clients = new Map<string, SocketModeClient>();
@@ -63,9 +54,7 @@ export class SlackSocketService
       // are non-critical and `reconnectWorkspace` will re-establish them when
       // tokens are next touched.
       this.logger.warn(
-        `Skipping Slack socket boot — DB query failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        `Skipping Slack socket boot — DB query failed: ${err instanceof Error ? err.message : String(err)}`
       );
       return;
     }
@@ -92,9 +81,7 @@ export class SlackSocketService
           await client.disconnect();
         } catch (err) {
           this.logger.warn(
-            `Slack socket disconnect error (workspace=${id}): ${
-              err instanceof Error ? err.message : String(err)
-            }`
+            `Slack socket disconnect error (workspace=${id}): ${err instanceof Error ? err.message : String(err)}`
           );
         }
       })
@@ -118,9 +105,7 @@ export class SlackSocketService
         await existing.disconnect();
       } catch (err) {
         this.logger.warn(
-          `Slack socket teardown error (workspace=${workspaceId}): ${
-            err instanceof Error ? err.message : String(err)
-          }`
+          `Slack socket teardown error (workspace=${workspaceId}): ${err instanceof Error ? err.message : String(err)}`
         );
       }
     }
@@ -135,9 +120,7 @@ export class SlackSocketService
       await this.connect(workspaceId, ws.slackAppToken);
     } catch (err) {
       this.logger.warn(
-        `Slack socket connect failed (workspace=${workspaceId}): ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        `Slack socket connect failed (workspace=${workspaceId}): ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }
@@ -160,17 +143,13 @@ export class SlackSocketService
         await this.handler.handleMessageEvent(workspaceId, event);
       } catch (err) {
         this.logger.error(
-          `Slack handler error (workspace=${workspaceId}): ${
-            err instanceof Error ? err.message : String(err)
-          }`
+          `Slack handler error (workspace=${workspaceId}): ${err instanceof Error ? err.message : String(err)}`
         );
       }
     });
 
     client.on("error", (err: Error) => {
-      this.logger.warn(
-        `Slack socket error (workspace=${workspaceId}): ${err.message}`
-      );
+      this.logger.warn(`Slack socket error (workspace=${workspaceId}): ${err.message}`);
     });
 
     await client.start();

@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -18,6 +17,21 @@ import type { AuthUser } from "../auth/jwt.strategy";
 import { DemoModeService } from "../common/demo-mode.service";
 import { WorkspacesService } from "./workspaces.service";
 import { SecretsService } from "./secrets.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import {
+  secretNameSchema,
+  updateSecretSchema,
+  upsertSecretSchema,
+  type UpdateSecretDto,
+  type UpsertSecretDto,
+} from "./dto/secret.dto";
+import { updateStorageSchema, type UpdateStorageDto } from "./dto/storage.dto";
+import {
+  createWorkspaceSchema,
+  updateIntegrationsSchema,
+  type CreateWorkspaceDto,
+  type UpdateIntegrationsDto,
+} from "./dto/workspace.dto";
 
 @Controller("workspaces")
 @UseGuards(JwtAuthGuard)
@@ -31,32 +45,14 @@ export class WorkspacesController {
   /** Settings are read-only for public demo visitors. */
   private assertNotDemo() {
     if (this.demo.enabled) {
-      throw new ForbiddenException(
-        "Settings are read-only in demo mode"
-      );
+      throw new ForbiddenException("Settings are read-only in demo mode");
     }
   }
 
   @Post()
   @HttpCode(201)
-  async create(
-    @CurrentUser() user: AuthUser,
-    @Body()
-    body: {
-      name?: unknown;
-      description?: unknown;
-    }
-  ) {
-    const name = typeof body?.name === "string" ? body.name.trim() : "";
-    if (!name) throw new BadRequestException("Name is required");
-
-    return this.workspaces.create(user.id, {
-      name,
-      description:
-        typeof body.description === "string" && body.description.trim()
-          ? body.description.trim()
-          : null,
-    });
+  create(@CurrentUser() user: AuthUser, @Body(new ZodValidationPipe(createWorkspaceSchema)) dto: CreateWorkspaceDto) {
+    return this.workspaces.create(user.id, dto);
   }
 
   @Get()
@@ -83,20 +79,10 @@ export class WorkspacesController {
   updateIntegrations(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body()
-    body: {
-      anthropicApiKey?: string | null;
-      githubToken?: string | null;
-      slackBotToken?: string | null;
-      slackAppToken?: string | null;
-      allowDirectMerge?: boolean;
-      debugMode?: boolean;
-      defaultModel?: string;
-      sandboxBypass?: boolean | null;
-    }
+    @Body(new ZodValidationPipe(updateIntegrationsSchema)) dto: UpdateIntegrationsDto
   ) {
     this.assertNotDemo();
-    return this.workspaces.updateIntegrations(user.id, id, body);
+    return this.workspaces.updateIntegrations(user.id, id, dto);
   }
 
   @Get(":id/settings/storage")
@@ -108,19 +94,10 @@ export class WorkspacesController {
   updateStorage(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body()
-    body: {
-      mode?: "LOCAL" | "S3";
-      localPath?: string | null;
-      s3Bucket?: string | null;
-      s3Region?: string | null;
-      s3Prefix?: string | null;
-      s3AccessKeyId?: string | null;
-      s3SecretAccessKey?: string | null;
-    }
+    @Body(new ZodValidationPipe(updateStorageSchema)) dto: UpdateStorageDto
   ) {
     this.assertNotDemo();
-    return this.workspaces.updateStorage(user.id, id, body);
+    return this.workspaces.updateStorage(user.id, id, dto);
   }
 
   @Post(":id/settings/storage/test")
@@ -146,28 +123,28 @@ export class WorkspacesController {
   createSecret(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body() body: { name?: unknown; value?: unknown }
+    @Body(new ZodValidationPipe(upsertSecretSchema)) dto: UpsertSecretDto
   ) {
     this.assertNotDemo();
-    return this.secrets.upsert(user.id, id, body);
+    return this.secrets.upsert(user.id, id, dto);
   }
 
   @Put(":id/settings/secrets/:name")
   updateSecret(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Param("name") name: string,
-    @Body() body: { value?: unknown }
+    @Param("name", new ZodValidationPipe(secretNameSchema)) name: string,
+    @Body(new ZodValidationPipe(updateSecretSchema)) dto: UpdateSecretDto
   ) {
     this.assertNotDemo();
-    return this.secrets.update(user.id, id, name, body);
+    return this.secrets.update(user.id, id, name, dto);
   }
 
   @Delete(":id/settings/secrets/:name")
   deleteSecret(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Param("name") name: string
+    @Param("name", new ZodValidationPipe(secretNameSchema)) name: string
   ) {
     this.assertNotDemo();
     return this.secrets.delete(user.id, id, name);

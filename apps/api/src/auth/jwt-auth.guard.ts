@@ -30,21 +30,14 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
     context: ExecutionContext
   ): TUser {
     if (!user) {
-      const req = context.switchToHttp().getRequest<
-        Request & { cookies?: Record<string, string> }
-      >();
+      const req = context.switchToHttp().getRequest<Request & { cookies?: Record<string, string> }>();
       const hadCookie = Boolean(req.cookies?.[SESSION_COOKIE_NAME]);
-      const reason =
-        (info && (info as { message?: string }).message) ||
-        (err && err.message) ||
-        "no token";
+      const reason = (info && (info as { message?: string }).message) || (err && err.message) || "no token";
       // Down-leveled to debug for the common "no token, no cookie" case
       // (anonymous request) — only warn when a cookie was present, because
       // that's the case worth investigating.
       if (hadCookie) {
-        this.logger.warn(
-          `Auth failed despite session cookie present: reason="${reason}" url=${req.method} ${req.url}`
-        );
+        this.logger.warn(`Auth failed despite session cookie present: reason="${reason}" url=${req.method} ${req.url}`);
       }
     }
     // Fall through to default Passport behavior (throws UnauthorizedException

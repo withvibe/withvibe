@@ -1,17 +1,11 @@
 import { Injectable } from "@nestjs/common";
+import { SlackQStatus } from "@withvibe/db";
 import { z } from "zod";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 import { PrismaService } from "../prisma/prisma.service";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { SlackService } from "./slack.service";
@@ -55,9 +49,7 @@ const SLACK_NOTIFY_SHAPE = {
     .string()
     .min(1)
     .max(4000)
-    .describe(
-      "Plain text or Slack mrkdwn. Self-contained: include any context the reader needs."
-    ),
+    .describe("Plain text or Slack mrkdwn. Self-contained: include any context the reader needs."),
   file_path: SLACK_FILE_PATH_FIELD,
 };
 
@@ -97,9 +89,7 @@ const SLACK_CONTINUE_SHAPE = {
   request_id: z
     .string()
     .min(1)
-    .describe(
-      "The `request_id` returned by `slack_ask`. Identifies which Slack thread to post into."
-    ),
+    .describe("The `request_id` returned by `slack_ask`. Identifies which Slack thread to post into."),
   message: z
     .string()
     .min(1)
@@ -114,9 +104,7 @@ const SLACK_CONCLUDE_SHAPE = {
   request_id: z
     .string()
     .min(1)
-    .describe(
-      "The `request_id` returned by `slack_ask`. Marks that Slack thread as concluded."
-    ),
+    .describe("The `request_id` returned by `slack_ask`. Marks that Slack thread as concluded."),
   summary: z
     .string()
     .min(1)
@@ -128,12 +116,9 @@ const SLACK_CONCLUDE_SHAPE = {
 };
 
 type ResolvedTarget =
-  | { kind: "channel"; channel: string; label: string }
-  | { kind: "dm"; channel: string; label: string };
+  { kind: "channel"; channel: string; label: string } | { kind: "dm"; channel: string; label: string };
 
-type TargetResult =
-  | { ok: true; target: ResolvedTarget }
-  | { ok: false; error: CallToolResult };
+type TargetResult = { ok: true; target: ResolvedTarget } | { ok: false; error: CallToolResult };
 
 /**
  * MCP server exposing the two Slack tools:
@@ -178,11 +163,7 @@ export class SlackMcpService {
         sessionId: opts.sessionId,
         agentId: opts.agentId ?? null,
       };
-      tools.push(
-        this.buildAskTool(scope),
-        this.buildContinueThreadTool(scope),
-        this.buildConcludeTool(scope)
-      );
+      tools.push(this.buildAskTool(scope), this.buildContinueThreadTool(scope), this.buildConcludeTool(scope));
     }
     return {
       name: "withvibe-slack",
@@ -202,9 +183,7 @@ export class SlackMcpService {
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 
@@ -252,11 +231,7 @@ export class SlackMcpService {
           });
           return ok(`Posted to ${resolved.target.label}. ts=${res.ts}`);
         } catch (err) {
-          return errorResult(
-            err instanceof Error
-              ? `Slack post failed: ${err.message}`
-              : "Slack post failed"
-          );
+          return errorResult(err instanceof Error ? `Slack post failed: ${err.message}` : "Slack post failed");
         }
       },
     };
@@ -311,11 +286,7 @@ export class SlackMcpService {
             text,
           });
         } catch (err) {
-          return errorResult(
-            err instanceof Error
-              ? `Slack ask failed: ${err.message}`
-              : "Slack ask failed"
-          );
+          return errorResult(err instanceof Error ? `Slack ask failed: ${err.message}` : "Slack ask failed");
         }
 
         if (file) {
@@ -330,9 +301,7 @@ export class SlackMcpService {
             // File upload failed but the question is already out — note it
             // in the response but don't roll back the question.
             return errorResult(
-              `Question was posted but file upload failed: ${
-                err instanceof Error ? err.message : String(err)
-              }`
+              `Question was posted but file upload failed: ${err instanceof Error ? err.message : String(err)}`
             );
           }
         }
@@ -346,8 +315,7 @@ export class SlackMcpService {
             slackChannel: postRes.channel,
             slackThreadTs: postRes.ts,
             askedEmail: input.member_email ?? null,
-            askedSlackUserId:
-              resolved.target.kind === "dm" ? resolved.target.channel : null,
+            askedSlackUserId: resolved.target.kind === "dm" ? resolved.target.channel : null,
             question: input.question,
           },
         });
@@ -372,29 +340,21 @@ export class SlackMcpService {
       inputShape: SLACK_CONTINUE_SHAPE,
       async handler(raw) {
         const input = z.object(SLACK_CONTINUE_SHAPE).parse(raw);
-        const pending =
-          await self.prisma.client.slackPendingQuestion.findUnique({
-            where: { id: input.request_id },
-            select: {
-              workspaceId: true,
-              chatSessionId: true,
-              slackChannel: true,
-              slackThreadTs: true,
-              concludedAt: true,
-            },
-          });
+        const pending = await self.prisma.client.slackPendingQuestion.findUnique({
+          where: { id: input.request_id },
+          select: {
+            workspaceId: true,
+            chatSessionId: true,
+            slackChannel: true,
+            slackThreadTs: true,
+            concludedAt: true,
+          },
+        });
         if (!pending) {
-          return errorResult(
-            `No Slack thread found for request_id=${input.request_id}.`
-          );
+          return errorResult(`No Slack thread found for request_id=${input.request_id}.`);
         }
-        if (
-          pending.workspaceId !== scope.workspaceId ||
-          pending.chatSessionId !== scope.sessionId
-        ) {
-          return errorResult(
-            "This request_id belongs to a different session/workspace."
-          );
+        if (pending.workspaceId !== scope.workspaceId || pending.chatSessionId !== scope.sessionId) {
+          return errorResult("This request_id belongs to a different session/workspace.");
         }
         if (pending.concludedAt) {
           return errorResult(
@@ -426,18 +386,14 @@ export class SlackMcpService {
             });
           }
         } catch (err) {
-          return errorResult(
-            err instanceof Error
-              ? `Slack post failed: ${err.message}`
-              : "Slack post failed"
-          );
+          return errorResult(err instanceof Error ? `Slack post failed: ${err.message}` : "Slack post failed");
         }
         // Move the question back to pending so the next reply in this thread
         // routes back to us. Without this, the SlackEventHandler ignores
         // replies on threads with status="answered".
         await self.prisma.client.slackPendingQuestion.update({
           where: { id: input.request_id },
-          data: { status: "pending" },
+          data: { status: SlackQStatus.pending },
         });
         return ok(
           `Follow-up${file ? ` (with ${file.filename})` : ""} posted in the Slack thread (request_id=${input.request_id}). Their next reply will come back as a new message in this chat.`
@@ -459,34 +415,24 @@ export class SlackMcpService {
       inputShape: SLACK_CONCLUDE_SHAPE,
       async handler(raw) {
         const input = z.object(SLACK_CONCLUDE_SHAPE).parse(raw);
-        const pending =
-          await self.prisma.client.slackPendingQuestion.findUnique({
-            where: { id: input.request_id },
-            select: {
-              workspaceId: true,
-              chatSessionId: true,
-              slackChannel: true,
-              slackThreadTs: true,
-              concludedAt: true,
-            },
-          });
+        const pending = await self.prisma.client.slackPendingQuestion.findUnique({
+          where: { id: input.request_id },
+          select: {
+            workspaceId: true,
+            chatSessionId: true,
+            slackChannel: true,
+            slackThreadTs: true,
+            concludedAt: true,
+          },
+        });
         if (!pending) {
-          return errorResult(
-            `No Slack thread found for request_id=${input.request_id}.`
-          );
+          return errorResult(`No Slack thread found for request_id=${input.request_id}.`);
         }
-        if (
-          pending.workspaceId !== scope.workspaceId ||
-          pending.chatSessionId !== scope.sessionId
-        ) {
-          return errorResult(
-            "This request_id belongs to a different session/workspace."
-          );
+        if (pending.workspaceId !== scope.workspaceId || pending.chatSessionId !== scope.sessionId) {
+          return errorResult("This request_id belongs to a different session/workspace.");
         }
         if (pending.concludedAt) {
-          return errorResult(
-            "This Slack thread is already concluded."
-          );
+          return errorResult("This Slack thread is already concluded.");
         }
         const token = await self.requireBotToken(scope.workspaceId);
         if (typeof token !== "string") return token;
@@ -514,16 +460,12 @@ export class SlackMcpService {
             });
           }
         } catch (err) {
-          return errorResult(
-            err instanceof Error
-              ? `Slack post failed: ${err.message}`
-              : "Slack post failed"
-          );
+          return errorResult(err instanceof Error ? `Slack post failed: ${err.message}` : "Slack post failed");
         }
         await self.prisma.client.slackPendingQuestion.update({
           where: { id: input.request_id },
           data: {
-            status: "answered",
+            status: SlackQStatus.answered,
             concludedAt: new Date(),
             summary: input.summary,
           },
@@ -547,18 +489,12 @@ export class SlackMcpService {
     workspaceId: string;
     envId: string | null;
     filePath: string | undefined;
-  }): Promise<
-    | null
-    | { ok: true; buffer: Buffer; filename: string }
-    | { ok: false; error: CallToolResult }
-  > {
+  }): Promise<null | { ok: true; buffer: Buffer; filename: string } | { ok: false; error: CallToolResult }> {
     if (!opts.filePath) return null;
     if (!opts.envId) {
       return {
         ok: false,
-        error: errorResult(
-          "Cannot attach a file: this tool is running without an env context."
-        ),
+        error: errorResult("Cannot attach a file: this tool is running without an env context."),
       };
     }
     const envDir = this.envClones.envDir(opts.workspaceId, opts.envId);
@@ -569,18 +505,14 @@ export class SlackMcpService {
     if (rel.startsWith("..") || path.isAbsolute(rel)) {
       return {
         ok: false,
-        error: errorResult(
-          `file_path '${opts.filePath}' escapes the env directory. Use a path inside the env.`
-        ),
+        error: errorResult(`file_path '${opts.filePath}' escapes the env directory. Use a path inside the env.`),
       };
     }
     const absPath = path.resolve(envDir, rel);
     if (absPath !== envDir && !absPath.startsWith(envDir + path.sep)) {
       return {
         ok: false,
-        error: errorResult(
-          `file_path '${opts.filePath}' resolves outside the env directory.`
-        ),
+        error: errorResult(`file_path '${opts.filePath}' resolves outside the env directory.`),
       };
     }
     let stat;
@@ -633,9 +565,7 @@ export class SlackMcpService {
     if (input.channel && input.member_email) {
       return {
         ok: false,
-        error: errorResult(
-          "Provide either `channel` or `member_email`, not both."
-        ),
+        error: errorResult("Provide either `channel` or `member_email`, not both."),
       };
     }
     if (input.member_email) {
@@ -667,9 +597,7 @@ export class SlackMcpService {
     };
   }
 
-  private async requireBotToken(
-    workspaceId: string
-  ): Promise<string | CallToolResult> {
+  private async requireBotToken(workspaceId: string): Promise<string | CallToolResult> {
     const ws = await this.prisma.client.workspace.findUnique({
       where: { id: workspaceId },
       select: { slackBotToken: true },

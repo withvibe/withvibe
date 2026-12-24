@@ -5,12 +5,12 @@ context and setup, start with the root [README](../README.md).
 
 ## Monorepo layout
 
-| Package | Name | Stack | Role |
-| --- | --- | --- | --- |
-| `apps/web` | `@withvibe/web` | Next.js | Browser UI + API route proxies |
-| `apps/api` | `@withvibe/api` | NestJS | Core backend, orchestration, agent runtime |
-| `packages/db` | `@withvibe/db` | Prisma / Postgres | Schema + generated client |
-| `apps/qa-browser-extension` | `@withvibe/qa-browser-extension` | Chrome MV3 | QA agent drives a real browser |
+| Package                     | Name                             | Stack             | Role                                       |
+| --------------------------- | -------------------------------- | ----------------- | ------------------------------------------ |
+| `apps/web`                  | `@withvibe/web`                  | Next.js           | Browser UI + API route proxies             |
+| `apps/api`                  | `@withvibe/api`                  | NestJS            | Core backend, orchestration, agent runtime |
+| `packages/db`               | `@withvibe/db`                   | Prisma / Postgres | Schema + generated client                  |
+| `apps/qa-browser-extension` | `@withvibe/qa-browser-extension` | Chrome MV3        | QA agent drives a real browser             |
 
 The `withvibe` CLI (Apache 2.0) installs and runs the stack locally and is
 maintained in a separate repository:
@@ -38,12 +38,12 @@ adding one so the `RouteContext` types regenerate.
 ## Core concepts
 
 - **Workspace → Environment → Repos.** A workspace holds team + settings. An
-  *environment* is an isolated, code-seeded sandbox; each attached repo is a
+  _environment_ is an isolated, code-seeded sandbox; each attached repo is a
   full git clone under `REPO_BASE_DIR/<workspaceId>/clones/<envId>/<repo>`.
 - **Chat & agents.** A `ChatSession` may be bound to an `Agent`. Built-in
   agents (DevOps, QA, Security) are seeded per workspace; an unbound session
   runs in orchestrator mode and can delegate to sub-agents. Posting a
-  message enqueues a *turn* (`ActiveRunsService`); `ChatStreamService` runs
+  message enqueues a _turn_ (`ActiveRunsService`); `ChatStreamService` runs
   it through the Claude Code engine or the Agent SDK and streams events to
   the browser over SSE. Turns are reattachable via the active-run endpoints.
 - **Security scan.** A one-click flow that posts a structured kickoff prompt

@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import type { RoutingMode } from "@withvibe/db";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
 import type { TemplateService, TemplateVariable } from "./template.types";
@@ -8,13 +9,13 @@ export type BindContext = {
   workspaceId: string;
   envTitle: string | null;
   envDescription: string | null;
-  routingMode: "port" | "subdomain";
+  routingMode: RoutingMode;
   routingBaseDomain: string | null;
   composeFile: string;
-  resolvedVars: Record<string, string>;   // already-bound vars, for consistency
-  emptyVars: TemplateVariable[];          // vars the deterministic resolver left empty
-  agentInstructions?: string | null;      // template-wide guidance from the author
-  services?: TemplateService[];           // per-service descriptions/roles/instructions
+  resolvedVars: Record<string, string>; // already-bound vars, for consistency
+  emptyVars: TemplateVariable[]; // vars the deterministic resolver left empty
+  agentInstructions?: string | null; // template-wide guidance from the author
+  services?: TemplateService[]; // per-service descriptions/roles/instructions
 };
 
 export type BindResult = {
@@ -44,22 +45,16 @@ export class AgentVariableBinderService {
     if (ctx.emptyVars.length === 0) return { proposals: {} };
 
     this.logger.info(
-      `Agent binding: ${ctx.emptyVars.length} empty var(s) → ` +
-        `[${ctx.emptyVars.map((v) => v.key).join(", ")}]`
+      `Agent binding: ${ctx.emptyVars.length} empty var(s) → ` + `[${ctx.emptyVars.map((v) => v.key).join(", ")}]`
     );
 
     const workspace = await this.prisma.client.workspace.findUnique({
       where: { id: ctx.workspaceId },
       select: { anthropicApiKey: true },
     });
-    const key =
-      workspace?.anthropicApiKey ||
-      process.env.ANTHROPIC_API_KEY ||
-      process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    const key = workspace?.anthropicApiKey || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN;
     if (!key) {
-      this.logger.warn(
-        "No Anthropic credential available — skipping agent-side variable binding"
-      );
+      this.logger.warn("No Anthropic credential available — skipping agent-side variable binding");
       return { proposals: {} };
     }
 
@@ -92,8 +87,7 @@ export class AgentVariableBinderService {
       let text = "";
       for await (const msg of q) {
         if (msg.type === "assistant") {
-          const content = (msg as { message?: { content?: unknown[] } }).message
-            ?.content;
+          const content = (msg as { message?: { content?: unknown[] } }).message?.content;
           if (Array.isArray(content)) {
             for (const block of content) {
               const b = block as { type?: string; text?: string };
@@ -108,9 +102,7 @@ export class AgentVariableBinderService {
 
       const parsed = this.extractJson(text);
       if (!parsed) {
-        this.logger.warn(
-          "Agent variable binder: could not parse JSON from response"
-        );
+        this.logger.warn("Agent variable binder: could not parse JSON from response");
         return { proposals: {} };
       }
 
@@ -170,8 +162,7 @@ export class AgentVariableBinderService {
               if (s.role) bits.push(`  role: ${s.role}`);
               if (s.userFacing) bits.push(`  user-facing: yes`);
               if (s.description) bits.push(`  description: ${s.description}`);
-              if (s.agentInstructions)
-                bits.push(`  instructions: ${s.agentInstructions}`);
+              if (s.agentInstructions) bits.push(`  instructions: ${s.agentInstructions}`);
               return bits.join("\n");
             }),
           ].join("\n")

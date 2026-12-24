@@ -43,9 +43,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
         await this.client.$queryRaw`SELECT 1`;
         this.connected = true;
         if (attempt > 1) {
-          this.logger.info(
-            `Prisma connected on attempt ${attempt}/${maxAttempts}`
-          );
+          this.logger.info(`Prisma connected on attempt ${attempt}/${maxAttempts}`);
         } else {
           this.logger.info("Prisma connected");
         }
@@ -53,9 +51,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
       } catch (err) {
         lastErr = err;
         if (attempt === 1) {
-          this.logger.warn(
-            `Postgres not ready yet — retrying every ${delayMs}ms (up to ${maxAttempts} attempts)`
-          );
+          this.logger.warn(`Postgres not ready yet — retrying every ${delayMs}ms (up to ${maxAttempts} attempts)`);
         }
         await new Promise((r) => setTimeout(r, delayMs));
       }
@@ -64,9 +60,7 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
       { err: lastErr instanceof Error ? lastErr : new Error(String(lastErr)) },
       `Prisma failed to connect after ${maxAttempts} attempts; aborting bootstrap so the container restarts.`
     );
-    throw lastErr instanceof Error
-      ? lastErr
-      : new Error("Prisma connection failed");
+    throw lastErr instanceof Error ? lastErr : new Error("Prisma connection failed");
   }
 
   async onModuleDestroy() {

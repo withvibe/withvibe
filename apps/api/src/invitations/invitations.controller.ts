@@ -1,16 +1,10 @@
-import {
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  Param,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Param, Post, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { InvitationsService } from "./invitations.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { createInvitationSchema, type CreateInvitationDto } from "./dto/invitation.dto";
 
 /** Workspace-scoped invitation creation — admin only. */
 @Controller("workspaces/:workspaceId/invitations")
@@ -23,9 +17,9 @@ export class WorkspaceInvitationsController {
   create(
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
-    @Body() body: { email?: unknown; role?: unknown }
+    @Body(new ZodValidationPipe(createInvitationSchema)) dto: CreateInvitationDto
   ) {
-    return this.invitations.create(user.id, workspaceId, body);
+    return this.invitations.create(user.id, workspaceId, dto);
   }
 }
 

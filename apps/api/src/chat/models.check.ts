@@ -18,10 +18,7 @@ import { MODEL_OPTIONS } from "./models";
 // Read the web list as text rather than importing it — apps/web is a separate
 // package with its own tsconfig and path aliases, and pulling it into the api's
 // compilation just for this check is more coupling than the check is worth.
-const WEB_MODELS = path.resolve(
-  __dirname,
-  "../../../web/src/lib/models.ts"
-);
+const WEB_MODELS = path.resolve(__dirname, "../../../web/src/lib/models.ts");
 
 function webIds(): string[] {
   const source = readFileSync(WEB_MODELS, "utf8");
@@ -34,10 +31,7 @@ const webList = webIds();
 
 const missingInWeb = apiIds.filter((id) => !webList.includes(id));
 const missingInApi = webList.filter((id) => !apiIds.includes(id as never));
-const orderDiffers =
-  missingInWeb.length === 0 &&
-  missingInApi.length === 0 &&
-  apiIds.join(",") !== webList.join(",");
+const orderDiffers = missingInWeb.length === 0 && missingInApi.length === 0 && apiIds.join(",") !== webList.join(",");
 
 if (webList.length === 0) {
   console.error(`Parsed no ids out of ${WEB_MODELS} — has the file moved?`);

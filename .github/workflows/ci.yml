@@ -2,15 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
     branches: [main]
 
 jobs:
   verify:
-    name: typecheck + lint
+    name: typecheck + lint + checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,6 +35,16 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      - name: Lint
-        run: pnpm lint
-        continue-on-error: true
+      - name: Format check (api)
+        run: pnpm format:check
+
+      - name: Lint (api)
+        run: pnpm lint:api
+
+      - name: Lint (web)
+        # Hard gate. set-state-in-effect is a warning (37 tracked pre-existing
+        # cases — see eslint.config.mjs); everything else fails the build.
+        run: pnpm lint:web
+
+      - name: Behavior checks (api)
+        run: pnpm check:api

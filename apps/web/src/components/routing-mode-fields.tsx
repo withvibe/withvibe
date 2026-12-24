@@ -13,12 +13,14 @@ export function RoutingModeFields({
   onChange,
   disabled,
   disabledReason,
+  portDisabled = false,
 }: {
   routingMode: RoutingMode;
   routingBaseDomain: string;
   onChange: (next: { routingMode: RoutingMode; routingBaseDomain: string }) => void;
   disabled?: boolean;
   disabledReason?: string;
+  portDisabled?: boolean;
 }) {
   function setMode(next: RoutingMode) {
     if (disabled) return;
@@ -45,7 +47,7 @@ export function RoutingModeFields({
             type="button"
             variant={routingMode === "port" ? "default" : "outline"}
             size="sm"
-            disabled={disabled}
+            disabled={disabled || portDisabled}
             onClick={() => setMode("port")}
           >
             Port

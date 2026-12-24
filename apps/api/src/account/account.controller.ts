@@ -3,6 +3,8 @@ import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { AccountService } from "./account.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { updateAccountSchema, type UpdateAccountDto } from "./dto/account.dto";
 
 @Controller("account")
 @UseGuards(JwtAuthGuard)
@@ -15,17 +17,7 @@ export class AccountController {
   }
 
   @Patch()
-  update(
-    @CurrentUser() user: AuthUser,
-    @Body()
-    body: {
-      name?: unknown;
-      positions?: unknown;
-      bio?: unknown;
-      defaultWorkspaceId?: unknown;
-      anthropicApiKey?: unknown;
-    }
-  ) {
-    return this.account.update(user.id, body);
+  update(@CurrentUser() user: AuthUser, @Body(new ZodValidationPipe(updateAccountSchema)) dto: UpdateAccountDto) {
+    return this.account.update(user.id, dto);
   }
 }

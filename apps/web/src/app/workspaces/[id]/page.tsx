@@ -17,6 +17,7 @@ import {
 import { useActiveRuns } from "./_active-runs";
 import { useDemoMode } from "./_demo-mode";
 import { DemoOnboarding } from "./_demo-onboarding";
+import { EnvironmentComputeUsage } from "./_managed-compute";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -66,6 +67,8 @@ type Environment = {
   title: string;
   description: string | null;
   containerStatus: ContainerStatus;
+  computeTarget?: "local" | "fargate";
+  fargateDestination?: "byoc" | "managed";
   containerPorts: Record<string, number> | null;
   serviceUrls: Record<string, string> | null;
   lastContainerAt: string | null;
@@ -73,6 +76,28 @@ type Environment = {
   createdBy: { name: string | null; email: string } | null;
   repos: { id: string; name: string }[];
 };
+
+/**
+ * "2h ago" up to a week, then a plain date. The exact timestamp is always one
+ * hover away — the list is scanned for "which of these is recent", not read for
+ * the minute something happened.
+ */
+function formatCreatedAt(iso: string): string {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) return "";
+  const minutes = Math.floor((Date.now() - then.getTime()) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return then.toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: then.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
+}
 
 const CONTAINER_BADGE: Record<
   ContainerStatus,
@@ -362,13 +387,17 @@ export default function WorkspaceHomePage(
           </Card>
         ) : (
           <Card className="p-0 overflow-hidden">
-            <Table>
+            {/* table-fixed + explicit widths: with auto layout a long
+                description sizes its column to the content and pushes Actions
+                off the right edge behind a scrollbar. */}
+            <Table className="table-fixed">
               <TableHeader>
                 <TableRow className="border-border/60">
-                  <TableHead className="w-[28%]">Name</TableHead>
+                  <TableHead className="w-[24%]">Name</TableHead>
                   <TableHead>Description</TableHead>
-                  <TableHead className="w-[12%]">Status</TableHead>
-                  <TableHead className="w-[18%] text-right">Actions</TableHead>
+                  <TableHead className="w-[19%]">Created</TableHead>
+                  <TableHead className="w-[11%]">Status</TableHead>
+                  <TableHead className="w-[15%] text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -435,11 +464,26 @@ function EnvRow({
             )}
           </div>
         </Link>
+        {env.computeTarget === "fargate" && <div className="mt-2 ml-11 space-y-1">
+          <p className="text-xs text-muted-foreground">{env.fargateDestination === "managed" ? "WithVibe managed AWS" : "Customer AWS (BYOC) — compute paid directly to AWS"}</p>
+          <EnvironmentComputeUsage workspaceId={workspaceId} envId={env.id} />
+        </div>}
       </TableCell>
       <TableCell className="text-sm text-muted-foreground">
         <span className="line-clamp-1">
           {env.description || <span className="text-muted-foreground/50 italic">No description</span>}
         </span>
+      </TableCell>
+      <TableCell className="text-xs text-muted-foreground">
+        <div className="truncate" title={env.createdBy?.email ?? undefined}>
+          {env.createdBy?.name || env.createdBy?.email || (
+            <span className="text-muted-foreground/50 italic">unknown</span>
+          )}
+        </div>
+        {/* Relative for "how fresh is this", absolute on hover for the record. */}
+        <div className="truncate" title={new Date(env.createdAt).toLocaleString()}>
+          {formatCreatedAt(env.createdAt)}
+        </div>
       </TableCell>
       <TableCell>
         <span

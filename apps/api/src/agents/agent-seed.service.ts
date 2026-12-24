@@ -6,6 +6,7 @@ import {
   DEVOPS_AGENT,
   DEVOPS_GREETING_SUGGESTIONS,
   DEVOPS_GREETING_DEMO_SUGGESTIONS,
+  DEVOPS_GREETING_AUTOSTART_SUGGESTIONS,
   QA_AGENT,
   QA_GREETING_SUGGESTIONS,
   SECURITY_AGENT,
@@ -17,12 +18,7 @@ import {
 } from "./_seed-data";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
-const COMPOSE_FILENAMES = [
-  "docker-compose.yml",
-  "docker-compose.yaml",
-  "compose.yml",
-  "compose.yaml",
-];
+const COMPOSE_FILENAMES = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"];
 
 type RepoScanInput = {
   name: string;
@@ -45,27 +41,28 @@ export class AgentSeedService {
     private readonly prisma: PrismaService
   ) {}
 
-  async ensureDevOpsAgent(
-    workspaceId: string
-  ): Promise<{ id: string; created: boolean }> {
+  async ensureDevOpsAgent(workspaceId: string): Promise<{ id: string; created: boolean }> {
     return this.ensureBuiltInAgent(workspaceId, DEVOPS_AGENT, 0);
   }
 
-  async ensureQaAgent(
-    workspaceId: string
-  ): Promise<{ id: string; created: boolean }> {
+  async ensureQaAgent(workspaceId: string): Promise<{ id: string; created: boolean }> {
     return this.ensureBuiltInAgent(workspaceId, QA_AGENT, 1);
   }
 
-  async ensureSecurityAgent(
-    workspaceId: string
-  ): Promise<{ id: string; created: boolean }> {
+  async ensureSecurityAgent(workspaceId: string): Promise<{ id: string; created: boolean }> {
     return this.ensureBuiltInAgent(workspaceId, SECURITY_AGENT, 2);
   }
 
   private async ensureBuiltInAgent(
     workspaceId: string,
-    spec: { slug: string; name: string; description: string; systemPrompt: string; greetingTemplate: string; seedSkills: { slug: string; name: string; description: string; content: string }[] },
+    spec: {
+      slug: string;
+      name: string;
+      description: string;
+      systemPrompt: string;
+      greetingTemplate: string;
+      seedSkills: { slug: string; name: string; description: string; content: string }[];
+    },
     position: number
   ): Promise<{ id: string; created: boolean }> {
     const existing = await this.prisma.client.agent.findUnique({
@@ -223,16 +220,12 @@ export class AgentSeedService {
     // after the conversation started would desync the agent's context.
     const hasUserMessage = session.messages.some((m) => m.role === "user");
     if (hasUserMessage) {
-      this.logger.info(
-        `refreshGreeting: env ${envId} already has user messages — skip`
-      );
+      this.logger.info(`refreshGreeting: env ${envId} already has user messages — skip`);
       return;
     }
     const greeting = session.messages.find((m) => m.role === "assistant");
     if (!greeting) {
-      this.logger.info(
-        `refreshGreeting: env ${envId} has no assistant greeting to update`
-      );
+      this.logger.info(`refreshGreeting: env ${envId} has no assistant greeting to update`);
       return;
     }
 
@@ -252,15 +245,16 @@ export class AgentSeedService {
       })),
       userProvidedCompose: !!env.composeFile,
       assetPaths,
+      // The env began provisioning the moment it was created, so a re-render
+      // must not put the "Shall I start?" ask back — it was never asked.
+      autoStarting: true,
     });
 
     await this.prisma.client.message.update({
       where: { id: greeting.id },
       data: { content, metadata: { suggestions } },
     });
-    this.logger.info(
-      `Refreshed DevOps greeting for env ${envId} with ${assetPaths.length} asset(s)`
-    );
+    this.logger.info(`Refreshed DevOps greeting for env ${envId} with ${assetPaths.length} asset(s)`);
   }
 
   async renderQaGreeting(vars: {
@@ -301,6 +295,8 @@ export class AgentSeedService {
      * with a "your env is already running" message (no Yes/No start prompt).
      */
     demoReady?: boolean;
+    /** Provisioning already began — greet with "bringing it up" instead of "Shall I start?". */
+    autoStarting?: boolean;
   }): Promise<{ content: string; suggestions: string[] }> {
     if (vars.demoReady) {
       const content = renderDevOpsGreeting({
@@ -326,7 +322,12 @@ export class AgentSeedService {
       repos: vars.repos.map((r) => r.name),
       compose,
       assetPaths: vars.assetPaths,
+      autoStarting: vars.autoStarting,
     });
-    return { content, suggestions: DEVOPS_GREETING_SUGGESTIONS };
+    // "Yes / No" only makes sense against a "Shall I start?" greeting. When the
+    // env is already coming up, the ask was never made.
+    const suggestions =
+      vars.autoStarting && compose.found ? DEVOPS_GREETING_AUTOSTART_SUGGESTIONS : DEVOPS_GREETING_SUGGESTIONS;
+    return { content, suggestions };
   }
 }

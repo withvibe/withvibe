@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import Anthropic from "@anthropic-ai/sdk";
+import { createAnthropicClient } from "../common/anthropic-client";
 import { PrismaService } from "../prisma/prisma.service";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
@@ -32,11 +32,10 @@ export class AgentGreetingService {
         where: { id: opts.workspaceId },
         select: { anthropicApiKey: true },
       });
-      const apiKey =
-        workspace?.anthropicApiKey || process.env.ANTHROPIC_API_KEY;
-      if (!apiKey || apiKey.startsWith("sk-ant-oat")) return fallback;
+      const apiKey = workspace?.anthropicApiKey || process.env.ANTHROPIC_API_KEY;
+      if (!apiKey) return fallback;
 
-      const client = new Anthropic({ apiKey });
+      const client = createAnthropicClient(apiKey);
       const response = await client.messages.create({
         model: "claude-haiku-4-5-20251001",
         max_tokens: 120,
@@ -59,11 +58,7 @@ export class AgentGreetingService {
         ],
       });
       const text = response.content
-        .map((b) =>
-          (b as { type: string; text?: string }).type === "text"
-            ? (b as { text?: string }).text || ""
-            : ""
-        )
+        .map((b) => ((b as { type: string; text?: string }).type === "text" ? (b as { text?: string }).text || "" : ""))
         .join("")
         .trim()
         .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")

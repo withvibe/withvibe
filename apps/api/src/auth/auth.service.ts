@@ -1,8 +1,4 @@
-import {
-  ConflictException,
-  Injectable,
-  UnauthorizedException,
-} from "@nestjs/common";
+import { ConflictException, ForbiddenException, Injectable, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
@@ -32,6 +28,11 @@ export type SessionUser = { id: string; email: string };
 export class AuthService {
   private readonly cookieDomain: string | undefined;
   private readonly cookieSecure: boolean;
+  // DISABLE_REGISTRATION=true closes self-signup (both password and first-time
+  // Google OAuth) while existing users keep logging in. For public-internet
+  // deploys that aren't running DEMO_MODE: an open register endpoint would let
+  // any visitor create accounts and run arbitrary compose envs on the host.
+  private readonly registrationDisabled: boolean;
 
   constructor(
     @InjectPinoLogger(AuthService.name)
@@ -41,11 +42,10 @@ export class AuthService {
     config: ConfigService
   ) {
     this.cookieDomain = config.get<string>("COOKIE_DOMAIN") || undefined;
+    this.registrationDisabled = config.get<string>("DISABLE_REGISTRATION") === "true";
     // Auto-on in production, off in dev (HTTP localhost). Override via env.
     const explicit = config.get<string>("COOKIE_SECURE");
-    this.cookieSecure =
-      explicit === "true" ||
-      (explicit !== "false" && process.env.NODE_ENV === "production");
+    this.cookieSecure = explicit === "true" || (explicit !== "false" && process.env.NODE_ENV === "production");
 
     this.logger.info(
       `Session cookie config: secure=${this.cookieSecure} domain=${
@@ -69,6 +69,11 @@ export class AuthService {
   }
 
   async register(input: RegisterInput): Promise<SessionUser> {
+    if (this.registrationDisabled) {
+      throw new ForbiddenException(
+        "Self-registration is disabled on this server. Ask an administrator for an account."
+      );
+    }
     const existing = await this.prisma.client.user.findUnique({
       where: { email: input.email },
     });
@@ -106,9 +111,7 @@ export class AuthService {
     if (!user || !user.passwordHash) {
       // Email is logged so a real account-takeover attempt can be correlated
       // across many tries; PII tradeoff is acceptable for an auth log.
-      this.logger.warn(
-        `Login failed (no user / no password): email="${input.email}"`
-      );
+      this.logger.warn(`Login failed (no user / no password): email="${input.email}"`);
       throw new UnauthorizedException("Invalid credentials");
     }
 
@@ -127,10 +130,7 @@ export class AuthService {
    * is set — the user can later set one by going through "forgot password"
    * (when that exists) or by re-registering with the same email.
    */
-  async findOrCreateGoogleUser(
-    email: string,
-    name: string | null
-  ): Promise<SessionUser> {
+  async findOrCreateGoogleUser(email: string, name: string | null): Promise<SessionUser> {
     const normalized = email.trim().toLowerCase();
     const existing = await this.prisma.client.user.findUnique({
       where: { email: normalized },
@@ -138,6 +138,11 @@ export class AuthService {
     });
     if (existing) return existing;
 
+    if (this.registrationDisabled) {
+      throw new ForbiddenException(
+        "Self-registration is disabled on this server. Ask an administrator for an account."
+      );
+    }
     const created = await this.prisma.client.user.create({
       data: { email: normalized, name },
       select: { id: true, email: true },
@@ -147,10 +152,7 @@ export class AuthService {
   }
 
   signSessionToken(user: SessionUser): string {
-    return this.jwt.sign(
-      { userId: user.id, email: user.email },
-      { expiresIn: `${SESSION_TTL_SECONDS}s` }
-    );
+    return this.jwt.sign({ userId: user.id, email: user.email }, { expiresIn: `${SESSION_TTL_SECONDS}s` });
   }
 
   setSessionCookie(res: Response, token: string): void {
@@ -195,6 +197,21 @@ export class AuthService {
       sameSite: "lax",
       path: "/",
       domain: this.cookieDomain,
+    });
+  }
+
+  /** The signed-in user's own profile, as served by GET /auth/me. */
+  async sessionProfile(userId: string) {
+    return this.prisma.client.user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        defaultWorkspaceId: true,
+        positions: true,
+        bio: true,
+      },
     });
   }
 }

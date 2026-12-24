@@ -1,12 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { createHash } from "node:crypto";
-import {
-  ConcreteModelId,
-  DEFAULT_MODEL,
-  ModelChoice,
-  isModelChoice,
-} from "./models";
+import { ConcreteModelId, DEFAULT_MODEL, ModelChoice, isModelChoice } from "./models";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 // Maps the per-turn classification tier to a concrete Claude model id.
@@ -74,18 +69,11 @@ export class ModelRouterService {
     return { model: TIER_TO_MODEL[tier], auto: true, tier };
   }
 
-  private async classify(
-    prompt: string,
-    apiKey: string | null
-  ): Promise<keyof typeof TIER_TO_MODEL | null> {
+  private async classify(prompt: string, apiKey: string | null): Promise<keyof typeof TIER_TO_MODEL | null> {
     // We intentionally route via the Agent SDK (not the raw Anthropic SDK):
     // the Agent SDK natively understands sk-ant-oat* (Pro/Max OAuth) tokens,
     // so the router works for users who don't have a raw API key.
-    const key =
-      apiKey ||
-      process.env.ANTHROPIC_API_KEY ||
-      process.env.CLAUDE_CODE_OAUTH_TOKEN ||
-      null;
+    const key = apiKey || process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN || null;
     if (!key) return null;
 
     const hash = createHash("sha256")
@@ -161,13 +149,9 @@ export class ModelRouterService {
       }
 
       const match = text.match(/"tier"\s*:\s*"(simple|medium|hard)"/i);
-      const tier = match
-        ? (match[1].toLowerCase() as keyof typeof TIER_TO_MODEL)
-        : null;
+      const tier = match ? (match[1].toLowerCase() as keyof typeof TIER_TO_MODEL) : null;
       if (!tier) {
-        this.logger.warn(
-          `router classifier returned unparseable: ${text.slice(0, 80)}`
-        );
+        this.logger.warn(`router classifier returned unparseable: ${text.slice(0, 80)}`);
         return null;
       }
       cache.set(hash, { tier, at: Date.now() });

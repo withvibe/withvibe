@@ -54,15 +54,10 @@ async function main() {
     side.push("question");
     await consume;
 
-    check(
-      "side event flushes while the source is stalled",
-      sawQuestionBeforeAnswer,
-      `saw ${JSON.stringify(seen)}`
-    );
+    check("side event flushes while the source is stalled", sawQuestionBeforeAnswer, `saw ${JSON.stringify(seen)}`);
     check(
       "both source values still arrive, in order",
-      seen.filter((s) => s.startsWith("source:")).join(",") ===
-        "source:a,source:b",
+      seen.filter((s) => s.startsWith("source:")).join(",") === "source:a,source:b",
       JSON.stringify(seen)
     );
   }
@@ -94,11 +89,7 @@ async function main() {
     })();
     const seen: string[] = [];
     for await (const item of merge(source, side)) seen.push(String(item.value));
-    check(
-      "closed side channel still lets the source finish",
-      seen.join(",") === "x,y",
-      JSON.stringify(seen)
-    );
+    check("closed side channel still lets the source finish", seen.join(",") === "x,y", JSON.stringify(seen));
   }
 
   console.log(failures === 0 ? "\nAll checks passed." : `\n${failures} check(s) failed.`);

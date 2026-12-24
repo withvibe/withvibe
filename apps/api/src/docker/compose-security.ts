@@ -82,8 +82,7 @@ const WEAKENING_SECURITY_OPT = new Set([
 
 type Rec = Record<string, unknown>;
 
-const isRec = (v: unknown): v is Rec =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
+const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 
 function asArray(v: unknown): unknown[] {
   if (v == null) return [];
@@ -91,11 +90,7 @@ function asArray(v: unknown): unknown[] {
 }
 
 function strOf(v: unknown): string {
-  return typeof v === "string"
-    ? v
-    : typeof v === "number" || typeof v === "boolean"
-      ? String(v)
-      : "";
+  return typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
 }
 
 /** `host` or `container:<id>` namespace sharing is an escape; `service:<x>`
@@ -140,8 +135,7 @@ function serviceNetworkNames(svc: Rec): string[] {
  * `docker compose config` normalises labels to a map. */
 function serviceHasTraefikEnable(svc: Rec): boolean {
   const labels = svc.labels;
-  if (Array.isArray(labels))
-    return labels.some((l) => strOf(l).replace(/\s+/g, "") === "traefik.enable=true");
+  if (Array.isArray(labels)) return labels.some((l) => strOf(l).replace(/\s+/g, "") === "traefik.enable=true");
   if (isRec(labels)) {
     const v = labels["traefik.enable"];
     return v === true || strOf(v).trim().toLowerCase() === "true";
@@ -161,11 +155,7 @@ function serviceHasTraefikEnable(svc: Rec): boolean {
  * external network is still rejected (that's the real attack surface — an
  * env joining an arbitrary/sensitive external network).
  */
-function collectStaticViolations(
-  model: unknown,
-  mode: Mode,
-  allowedExternalNets: ReadonlySet<string>
-): string[] {
+function collectStaticViolations(model: unknown, mode: Mode, allowedExternalNets: ReadonlySet<string>): string[] {
   const out: string[] = [];
   if (!isRec(model)) {
     // `docker compose config` always emits a mapping; a non-mapping here
@@ -180,18 +170,12 @@ function collectStaticViolations(
     const at = `service "${name}"`;
 
     if (svc.privileged === true) out.push(`${at}: privileged: true is not allowed`);
-    if (asArray(svc.cap_add).length > 0)
-      out.push(`${at}: cap_add is not allowed (drops container isolation)`);
-    if (asArray(svc.devices).length > 0)
-      out.push(`${at}: devices (host device passthrough) is not allowed`);
-    if (asArray(svc.device_cgroup_rules).length > 0)
-      out.push(`${at}: device_cgroup_rules is not allowed`);
-    if (asArray(svc.volumes_from).length > 0)
-      out.push(`${at}: volumes_from is not allowed`);
-    if (svc.cgroup_parent != null && svc.cgroup_parent !== "")
-      out.push(`${at}: cgroup_parent is not allowed`);
-    if (strOf(svc.userns_mode).trim().toLowerCase() === "host")
-      out.push(`${at}: userns_mode: host is not allowed`);
+    if (asArray(svc.cap_add).length > 0) out.push(`${at}: cap_add is not allowed (drops container isolation)`);
+    if (asArray(svc.devices).length > 0) out.push(`${at}: devices (host device passthrough) is not allowed`);
+    if (asArray(svc.device_cgroup_rules).length > 0) out.push(`${at}: device_cgroup_rules is not allowed`);
+    if (asArray(svc.volumes_from).length > 0) out.push(`${at}: volumes_from is not allowed`);
+    if (svc.cgroup_parent != null && svc.cgroup_parent !== "") out.push(`${at}: cgroup_parent is not allowed`);
+    if (strOf(svc.userns_mode).trim().toLowerCase() === "host") out.push(`${at}: userns_mode: host is not allowed`);
 
     for (const ns of ["pid", "ipc", "uts", "cgroup"] as const) {
       if (svc[ns] != null && isHostOrContainerNs(svc[ns]))
@@ -353,20 +337,16 @@ function buildContextPaths(build: unknown): string[] {
  * Returns a reason fragment, or "" if not statically decidable.
  */
 function checkBindSourceStatic(src: string, mode: Mode): string {
-  if (src.includes("${"))
-    return "uses an unresolved variable and cannot be safely validated";
+  if (src.includes("${")) return "uses an unresolved variable and cannot be safely validated";
   if (mode !== "prewrite") return "";
   const norm = src.replace(/\\/g, "/");
   if (path.isAbsolute(norm)) {
-    const hint = SENSITIVE_HINTS.find(
-      ([p]) => norm === p || norm.startsWith(p + "/")
-    );
+    const hint = SENSITIVE_HINTS.find(([p]) => norm === p || norm.startsWith(p + "/"));
     return hint
       ? `is ${hint[1]} and is not allowed`
       : "is an absolute host path (bind mounts must stay inside the env directory)";
   }
-  if (norm.split("/").some((seg) => seg === ".."))
-    return "escapes the env directory via '..'";
+  if (norm.split("/").some((seg) => seg === "..")) return "escapes the env directory via '..'";
   return "";
 }
 
@@ -425,13 +405,8 @@ async function assertModelSafe(
       violations.push(`${label} "${src}" could not be resolved`);
       return;
     }
-    const canon = await canonicalize(
-      path.isAbsolute(src) ? src : path.join(root, src)
-    );
-    if (!isInside(canon, root))
-      violations.push(
-        `${label} "${src}" resolves to "${canon}", outside the env directory`
-      );
+    const canon = await canonicalize(path.isAbsolute(src) ? src : path.join(root, src));
+    if (!isInside(canon, root)) violations.push(`${label} "${src}" resolves to "${canon}", outside the env directory`);
   };
 
   if (isRec(model)) {
@@ -440,24 +415,20 @@ async function assertModelSafe(
       if (!isRec(raw)) continue;
       for (const vol of asArray(raw.volumes)) {
         const src = bindSource(vol);
-        if (src != null && src !== "")
-          await checkPath(`service "${name}" bind mount`, src);
+        if (src != null && src !== "") await checkPath(`service "${name}" bind mount`, src);
       }
-      for (const p of buildContextPaths(raw.build))
-        await checkPath(`service "${name}" build context`, p);
+      for (const p of buildContextPaths(raw.build)) await checkPath(`service "${name}" build context`, p);
     }
     const volumes = isRec(model.volumes) ? model.volumes : {};
     for (const [vname, def] of Object.entries(volumes)) {
       const dev = isRec(def) && isRec(def.driver_opts) ? def.driver_opts.device : undefined;
-      if (typeof dev === "string" && dev)
-        await checkPath(`volume "${vname}" driver_opts.device`, dev);
+      if (typeof dev === "string" && dev) await checkPath(`volume "${vname}" driver_opts.device`, dev);
     }
     for (const kind of ["configs", "secrets"] as const) {
       const m = isRec(model[kind]) ? (model[kind] as Rec) : {};
       for (const [cname, def] of Object.entries(m)) {
         const file = isRec(def) ? def.file : undefined;
-        if (typeof file === "string" && file)
-          await checkPath(`${kind} "${cname}" file`, file);
+        if (typeof file === "string" && file) await checkPath(`${kind} "${cname}" file`, file);
       }
     }
   }
@@ -486,9 +457,7 @@ export type ComposeSecurityOptions = {
 };
 
 function netSet(opts?: ComposeSecurityOptions): ReadonlySet<string> {
-  return new Set(
-    (opts?.allowedExternalNetworks ?? []).filter((n) => typeof n === "string" && n)
-  );
+  return new Set((opts?.allowedExternalNetworks ?? []).filter((n) => typeof n === "string" && n));
 }
 
 /**
@@ -507,11 +476,11 @@ export async function assertComposeFileSafe(
   const projectDir = path.dirname(composeFilePath);
   let stdout: string;
   try {
-    const r = await exec(
-      "docker",
-      ["compose", "-p", projectName, "-f", composeFilePath, "config"],
-      { timeout: 60_000, cwd: projectDir, maxBuffer: 32 * 1024 * 1024 }
-    );
+    const r = await exec("docker", ["compose", "-p", projectName, "-f", composeFilePath, "config"], {
+      timeout: 60_000,
+      cwd: projectDir,
+      maxBuffer: 32 * 1024 * 1024,
+    });
     stdout = r.stdout;
   } catch (err: unknown) {
     // Fail closed. `config`'s stderr names the offending key/service (safe);
@@ -522,21 +491,14 @@ export async function assertComposeFileSafe(
         .split("\n")
         .map((s) => s.trim())
         .filter(Boolean)[0] || "invalid compose file";
-    throw new ComposeSecurityError(
-      `Compose file is invalid and cannot be safely started: ${firstLine.slice(
-        0,
-        200
-      )}`
-    );
+    throw new ComposeSecurityError(`Compose file is invalid and cannot be safely started: ${firstLine.slice(0, 200)}`);
   }
 
   let model: unknown;
   try {
     model = parseYaml(stdout, { merge: true });
   } catch {
-    throw new ComposeSecurityError(
-      "Resolved compose output could not be parsed (fail closed)"
-    );
+    throw new ComposeSecurityError("Resolved compose output could not be parsed (fail closed)");
   }
   await assertModelSafe(model, envDir, netSet(opts));
 }
@@ -549,19 +511,14 @@ export async function assertComposeFileSafe(
  * runtime gate ({@link assertComposeFileSafe}) remains the security
  * boundary. Anchors/merge keys ARE resolved (matching Compose).
  */
-export function assertComposeStringSafe(
-  rawYaml: string,
-  opts: ComposeSecurityOptions = {}
-): void {
+export function assertComposeStringSafe(rawYaml: string, opts: ComposeSecurityOptions = {}): void {
   if (!rawYaml || !rawYaml.trim()) return; // empty compose handled elsewhere
   let model: unknown;
   try {
     model = parseYaml(rawYaml, { merge: true });
   } catch (err: unknown) {
     const m = (err as { message?: string }).message || "invalid YAML";
-    throw new ComposeSecurityError(
-      `Compose file is not valid YAML: ${String(m).slice(0, 200)}`
-    );
+    throw new ComposeSecurityError(`Compose file is not valid YAML: ${String(m).slice(0, 200)}`);
   }
   if (model == null) return;
   const violations = collectStaticViolations(model, "prewrite", netSet(opts));

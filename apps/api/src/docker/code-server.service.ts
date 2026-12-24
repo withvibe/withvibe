@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { ContainerStatus } from "../compute/container-status";
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import path from "path";
@@ -7,11 +8,7 @@ import { PrismaService } from "../prisma/prisma.service";
 import { CodeWorkspaceService } from "../env-clones/code-workspace.service";
 import { CLAUDE_GID } from "../common/repo-base-dir";
 import { composeProjectName } from "./compose-naming";
-import {
-  apiInContainer,
-  attachToWithvibe,
-  resolveSidecarTarget,
-} from "./sidecar-net";
+import { apiInContainer, attachToWithvibe, resolveSidecarTarget } from "./sidecar-net";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 const exec = promisify(execFile);
@@ -25,9 +22,7 @@ const DEFAULT_IMAGE = `withvibe-code-server:${process.env.WITHVIBE_VERSION || "l
 const FALLBACK_IMAGE = "codercom/code-server:latest";
 const INTERNAL_PORT = 8080;
 
-type StartResult =
-  | { ok: true; containerId: string; port: number }
-  | { ok: false; error: string };
+type StartResult = { ok: true; containerId: string; port: number } | { ok: false; error: string };
 
 /**
  * Per-env browser-served VS Code (code-server) sidecar. Same lifecycle shape
@@ -71,11 +66,10 @@ export class CodeServerService {
     });
     if (!env) return { ok: false, error: "Env not found" };
 
-    if (env.containerStatus !== "running") {
+    if (env.containerStatus !== ContainerStatus.Running) {
       return {
         ok: false,
-        error:
-          "Env must be running before opening VS Code in the browser — start the env first.",
+        error: "Env must be running before opening VS Code in the browser — start the env first.",
       };
     }
 
@@ -281,9 +275,7 @@ export class CodeServerService {
     if (await apiInContainer()) {
       return `/api/code-server/view/${envId}/`;
     }
-    return env.codeServerPort
-      ? `http://127.0.0.1:${env.codeServerPort}/`
-      : null;
+    return env.codeServerPort ? `http://127.0.0.1:${env.codeServerPort}/` : null;
   }
 
   // In-flight build (so two concurrent "Open in browser" clicks share one
@@ -301,17 +293,13 @@ export class CodeServerService {
     if (await this.imageExists(preferred)) return preferred;
     const buildContext = this.findBuildContext();
     if (!buildContext) {
-      this.logger.warn(
-        `Image ${preferred} not found and no build context — falling back to ${FALLBACK_IMAGE}.`
-      );
+      this.logger.warn(`Image ${preferred} not found and no build context — falling back to ${FALLBACK_IMAGE}.`);
       return FALLBACK_IMAGE;
     }
     if (!this.buildInFlight) {
-      this.buildInFlight = this.buildImage(preferred, buildContext).finally(
-        () => {
-          this.buildInFlight = null;
-        }
-      );
+      this.buildInFlight = this.buildImage(preferred, buildContext).finally(() => {
+        this.buildInFlight = null;
+      });
     }
     try {
       return await this.buildInFlight;
@@ -350,21 +338,11 @@ export class CodeServerService {
   }
 
   private buildImage(tag: string, context: string): Promise<string> {
-    this.logger.info(
-      `Auto-building ${tag} from ${context} — this happens once and may take a couple minutes.`
-    );
+    this.logger.info(`Auto-building ${tag} from ${context} — this happens once and may take a couple minutes.`);
     return new Promise((resolve, reject) => {
-      const child = spawn(
-        "docker",
-        ["build", "-t", tag, context],
-        { stdio: ["ignore", "pipe", "pipe"] }
-      );
-      child.stdout?.on("data", (b: Buffer) =>
-        this.logger.debug(`[build ${tag}] ${b.toString().trim()}`)
-      );
-      child.stderr?.on("data", (b: Buffer) =>
-        this.logger.debug(`[build ${tag}] ${b.toString().trim()}`)
-      );
+      const child = spawn("docker", ["build", "-t", tag, context], { stdio: ["ignore", "pipe", "pipe"] });
+      child.stdout?.on("data", (b: Buffer) => this.logger.debug(`[build ${tag}] ${b.toString().trim()}`));
+      child.stderr?.on("data", (b: Buffer) => this.logger.debug(`[build ${tag}] ${b.toString().trim()}`));
       // Give the build up to 10 min — pulling the base image + apt + node
       // adds up the first time.
       const timer = setTimeout(
@@ -397,14 +375,7 @@ export class CodeServerService {
     try {
       const { stdout } = await exec(
         "docker",
-        [
-          "network",
-          "ls",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-          "--format",
-          "{{.Name}}",
-        ],
+        ["network", "ls", "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Name}}"],
         { timeout: 10_000 }
       );
       const names = stdout
@@ -421,11 +392,7 @@ export class CodeServerService {
 
   private async resolvePublishedPort(containerId: string): Promise<number | null> {
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["port", containerId, String(INTERNAL_PORT)],
-        { timeout: 10_000 }
-      );
+      const { stdout } = await exec("docker", ["port", containerId, String(INTERNAL_PORT)], { timeout: 10_000 });
       for (const line of stdout.split("\n")) {
         const match = line.match(/:(\d+)$/);
         if (match) return Number(match[1]);
@@ -438,11 +405,7 @@ export class CodeServerService {
 
   private async containerAlive(containerId: string): Promise<boolean> {
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["inspect", "-f", "{{.State.Running}}", containerId],
-        { timeout: 5_000 }
-      );
+      const { stdout } = await exec("docker", ["inspect", "-f", "{{.State.Running}}", containerId], { timeout: 5_000 });
       return stdout.trim() === "true";
     } catch {
       return false;

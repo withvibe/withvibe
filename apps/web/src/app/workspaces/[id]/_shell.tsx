@@ -10,6 +10,7 @@ import {
   Cog,
   GitBranch,
   Inbox,
+  Workflow,
   ListChecks,
   LogOut,
   Package,
@@ -50,6 +51,7 @@ import { Brand } from "@/components/brand";
 import { Badge } from "@/components/ui/badge";
 import { ActiveRunsProvider } from "./_active-runs";
 import { DemoModeProvider } from "./_demo-mode";
+import { BillingNav } from "./_billing-nav";
 
 export function WorkspaceShell({
   version,
@@ -269,6 +271,22 @@ export function WorkspaceShell({
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     render={
+                      <Link
+                        href={`/workspaces/${workspace.id}/settings/workflows`}
+                      />
+                    }
+                    isActive={
+                      pathname ===
+                      `/workspaces/${workspace.id}/settings/workflows`
+                    }
+                  >
+                    <Workflow />
+                    <span>Workflows</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    render={
                       <Link href={`/workspaces/${workspace.id}/inbox`} />
                     }
                     isActive={
@@ -284,6 +302,7 @@ export function WorkspaceShell({
                     )}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+                <BillingNav workspaceId={workspace.id} role={role} />
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     render={

@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   forwardRef,
   memo,
   useCallback,
@@ -23,6 +24,9 @@ const MARKDOWN_COMPONENTS = {
 } as const;
 import {
   Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
   FileText,
   Loader2,
   MoreVertical,
@@ -44,12 +48,16 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
+import { useActiveRuns } from "../../_active-runs";
 import { useDemoMode } from "../../_demo-mode";
 import {
   AskUserQuestionCard,
@@ -101,7 +109,7 @@ type StoredMessage = {
     // Server-initiated user-role messages mark themselves with a `source`
     // so the UI can render them as a system notice instead of a normal
     // user bubble. `slack_reply` is set by the Slack event handler.
-    source?: "slack_reply";
+    source?: "slack_reply" | "delegated_task" | "delegated_task_result";
     slackThreadTs?: string;
     slackChannel?: string;
     slackUserId?: string;
@@ -133,6 +141,12 @@ type LiveAssistant = {
   toolCalls: { name: string; input: unknown; id?: string }[];
   segments: MessageSegment[];
   debug: DebugState;
+  /**
+   * What each delegated specialist is doing right now, keyed by the parent's
+   * `Agent` tool_use id. Live-only: once the turn ends the card shows the
+   * report instead, so there is nothing worth storing.
+   */
+  subagentProgress: Record<string, { toolName: string; step: number }>;
 };
 
 type DebugSdkEvent = {
@@ -178,6 +192,24 @@ function emptyDebugState(): DebugState {
   return { events: [], meta: null, routedModel: null, toolLatencies: {} };
 }
 
+/** Keep in sync with apps/api/src/chat/chat-mode.ts. */
+type ChatMode = "build" | "plan" | "docs";
+const MODE_CYCLE: ChatMode[] = ["build", "plan", "docs"];
+const MODE_LABEL: Record<ChatMode, string> = { build: "Build", plan: "Plan", docs: "Docs" };
+const MODE_HINT: Record<ChatMode, string> = {
+  build: "Build mode: decides and does the work.",
+  plan: "Plan mode: researches and proposes, changes nothing until you approve.",
+  docs: "Docs mode: writes documents under extracontext/ai and touches no source.",
+};
+
+/** Keep in sync with apps/api/src/chat/slash-commands.service.ts. */
+type SlashCommandInfo = {
+  name: string;
+  description: string;
+  argumentHint: string;
+  source: "withvibe" | "project";
+};
+
 type AgentSummary = {
   id: string;
   slug: string;
@@ -190,6 +222,14 @@ type Session = {
   createdAt: string;
   messageCount: number;
   agent: AgentSummary | null;
+  /** "chat" = a thread a human talks to; "task" = one delegated unit of work. */
+  kind?: "chat" | "task";
+  origin?: "user" | "delegated" | "button" | "slack";
+  parentSessionId?: string | null;
+  /** Present on task sessions: "running" | "done" | "error" | "interrupted". */
+  taskStatus?: string | null;
+  /** "build" | "plan" | "docs". Returns to "build" when a plan is approved. */
+  mode?: ChatMode;
 };
 
 type PinnedAgent = {
@@ -265,6 +305,7 @@ export function EnvironmentChat({
   workspaceId,
   envId,
   envBuilt = false,
+  containerStatus,
   prefill,
   onRunSecurityScan,
 }: {
@@ -274,6 +315,11 @@ export function EnvironmentChat({
    *  the Orchestrator ("Build") chat rather than DevOps, since there's nothing
    *  to start — the user is here to build. */
   envBuilt?: boolean;
+  /** Live container state. Used ONLY to word the composer placeholder while the
+   *  env comes up — the env header carries the status badge and the preview
+   *  shows the build itself, so a third indicator here was just noise. What is
+   *  worth saying in the composer is the non-obvious part: you can type now. */
+  containerStatus?: string;
   prefill?: { text: string; id: number } | null;
   /** Opens the Security scan panel + kicks off a fresh scan. Shown as a
    *  quick action when the active session is the Security agent. */
@@ -282,12 +328,24 @@ export function EnvironmentChat({
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [legacyCount, setLegacyCount] = useState(0);
   const [active, setActive] = useState<ActiveTab | null>(null);
+  // Which agents have their task list open. Collapsed by default: tasks
+  // accumulate much faster than conversations, and an agent with thirty of
+  // them would push every other agent off the screen.
+  const [openTaskLists, setOpenTaskLists] = useState<Record<string, boolean>>(
+    {}
+  );
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [pinnedAgents, setPinnedAgents] = useState<PinnedAgent[]>([]);
   const [debugMode, setDebugMode] = useState(false);
   // Files queued in the composer, waiting to be sent with the next message.
   // Cleared on successful send. Shown as chips above the textarea.
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
+  const [commands, setCommands] = useState<SlashCommandInfo[]>([]);
+  // Workspace-wide SSE: which sessions have a turn in flight RIGHT NOW,
+  // regardless of which tab started it. `sessionStates[id].controller` only
+  // knows about streams this tab opened, so a turn running in the DevOps
+  // session while you read the Assistant session showed no spinner at all.
+  const { runningSessionIds } = useActiveRuns();
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Per-session streaming + message state. Keyed by session id (or "legacy").
@@ -377,6 +435,10 @@ export function EnvironmentChat({
   const visibleMessages = useMemo(() => {
     return messages.filter((m) => {
       if (m.metadata?.source === "slack_reply") return false;
+      // The specialist's report, handed to the agent. The person sees the
+      // agent's summary of it, not the raw report — same reasoning as a
+      // Slack reply: they delegated, they want the conclusion.
+      if (m.metadata?.source === "delegated_task_result") return false;
       if (m.role === "assistant") {
         const calls = m.metadata?.toolCalls;
         if (Array.isArray(calls)) {
@@ -400,15 +462,22 @@ export function EnvironmentChat({
   // up and then vanish when its filtered result lands. They see the
   // result either way; suppressing the stream just kills the "noise →
   // gone" flicker that confused the manager-delegation model.
-  const currentRunIsSlackTriggered = useMemo(() => {
+  const slackTurn = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
-      if (m.role === "user") {
-        return m.metadata?.source === "slack_reply";
-      }
+      if (m.role !== "user") continue;
+      if (m.metadata?.source !== "slack_reply") return null;
+      // Who replied, so the placeholder can name them. Falls back to a
+      // generic phrasing rather than printing "undefined" at someone.
+      const who =
+        typeof m.metadata?.senderName === "string" && m.metadata.senderName.trim()
+          ? m.metadata.senderName.trim()
+          : null;
+      return { senderName: who };
     }
-    return false;
+    return null;
   }, [messages]);
+  const currentRunIsSlackTriggered = slackTurn !== null;
 
   const patchSession = useCallback(
     (key: string, patch: Partial<SessionState>) => {
@@ -499,7 +568,14 @@ export function EnvironmentChat({
     // DevOps. The env creator gets a seeded orchestrator session, but invited
     // members don't — so prefer any existing no-agent session, and create one
     // if there's none (once, guarded). DevOps stays available in the sidebar.
-    const orchestrator = data.sessions.find((s) => !s.agent);
+    // The main chat: no agent bound, and not a delegated task. Sessions come
+    // back newest-first, so the first match is the one you were last in.
+    //
+    // Without the `kind` test this picked up task sessions too — they carry
+    // an agentId and sort newest-first, so opening an env could land on a
+    // workflow step that is nested under a collapsed agent. Nothing in the
+    // sidebar highlights, and it is not obvious what you are looking at.
+    const orchestrator = data.sessions.find((s) => !s.agent && s.kind !== "task");
     if (demoMode && envBuilt) {
       if (orchestrator) {
         setActive((prev) => prev ?? orchestrator.id);
@@ -532,8 +608,14 @@ export function EnvironmentChat({
 
     setActive((prev) => {
       if (prev) return prev;
-      if (data.sessions.length > 0) return data.sessions[0].id;
+      // Prefer the main chat, then any thread a human talks to, and only
+      // then anything else — landing on a task is the last resort, not the
+      // default.
+      if (orchestrator) return orchestrator.id;
+      const chat = data.sessions.find((s) => s.kind !== "task");
+      if (chat) return chat.id;
       if (data.legacyCount > 0) return "legacy";
+      if (data.sessions.length > 0) return data.sessions[0].id;
       return null;
     });
   }, [workspaceId, envId, demoMode, envBuilt]);
@@ -610,7 +692,16 @@ export function EnvironmentChat({
       if (typeof document === "undefined") return;
       if (document.visibilityState !== "visible") return;
       const activeKey = activeRef.current;
-      if (activeKey) void loadMessages(activeKey).catch(() => {});
+      // Not while a reply is streaming. The server persists the assistant
+      // message as it grows, so a reload mid-run pulls that partial row in
+      // alongside the live bubble still rendering the same reply — the same
+      // text and the same tool card, twice, which reads as the agent having
+      // run the work twice. Switching tabs is enough to trigger it.
+      //
+      // Nothing is lost by skipping: if the stream really did die while the
+      // machine slept, the reattach loop below notices and reloads then.
+      const streaming = activeKey ? !!sessionStatesRef.current[activeKey]?.live : false;
+      if (activeKey && !streaming) void loadMessages(activeKey).catch(() => {});
       void loadSessions().catch(() => {});
     }
     document.addEventListener("visibilitychange", onVisible);
@@ -696,6 +787,7 @@ export function EnvironmentChat({
                 toolCalls: [],
                 segments: [],
                 debug: emptyDebugState(),
+                subagentProgress: {},
               },
               error: null,
               queuedCount: data.queuedCount,
@@ -761,7 +853,12 @@ export function EnvironmentChat({
   }
 
   async function openAgentSession(agentId: string) {
-    const existing = (sessions || []).find((s) => s.agent?.id === agentId);
+    // `kind === "chat"` specifically: a delegated task also carries an
+    // agentId, and without this filter opening a specialist could land in
+    // the middle of some task it ran rather than its ongoing thread.
+    const existing = (sessions || []).find(
+      (s) => s.agent?.id === agentId && s.kind !== "task"
+    );
     if (existing) {
       setActive(existing.id);
       return;
@@ -918,6 +1015,7 @@ export function EnvironmentChat({
                 toolCalls: [],
                 segments: [],
                 debug: emptyDebugState(),
+                subagentProgress: {},
               },
           error: null,
           queuedCount: alreadyStreaming
@@ -1111,6 +1209,9 @@ export function EnvironmentChat({
       questions?: AskQuestion[];
       /** `ask_user_question_closed` — false when skipped or timed out. */
       answered?: boolean;
+      /** `subagent_progress` — the tool a delegated specialist just invoked, and how many it has run. */
+      toolName?: string;
+      step?: number;
     } & Partial<DebugMeta>
   ) {
     // Queue tracking and turn-boundary events don't depend on `live`, so
@@ -1143,6 +1244,7 @@ export function EnvironmentChat({
               toolCalls: [],
               segments: [],
               debug: emptyDebugState(),
+                subagentProgress: {},
             },
             queuedCount: Math.max(0, cur.queuedCount - 1),
           },
@@ -1225,6 +1327,24 @@ export function EnvironmentChat({
             { name: ev.name, input: ev.input, id },
           ],
           segments: [...live.segments, seg],
+        };
+      } else if (
+        ev.type === "subagent_progress" &&
+        typeof ev.toolUseId === "string" &&
+        typeof ev.toolName === "string"
+      ) {
+        // Heartbeat from a delegated specialist. Its own messages never reach
+        // the transcript, so without this the card sits motionless for
+        // minutes while real work happens.
+        live = {
+          ...live,
+          subagentProgress: {
+            ...live.subagentProgress,
+            [ev.toolUseId]: {
+              toolName: ev.toolName,
+              step: typeof ev.step === "number" ? ev.step : 0,
+            },
+          },
         };
       } else if (
         ev.type === "ask_user_question" &&
@@ -1320,6 +1440,82 @@ export function EnvironmentChat({
   // Stop the current turn server-side. The server aborts the engine and
   // drops anything queued behind it (Claude-Code-style interrupt — the user
   // pressed stop, so they don't want their queue auto-firing either).
+  // Plan mode belongs to the session, so the toggle reflects whichever one is
+  // open. The legacy pseudo-session has no row to flip, so it has no toggle.
+  const activeSessionId = typeof active === "string" && active !== "legacy" ? active : null;
+  const mode: ChatMode = (sessions || []).find((s) => s.id === activeSessionId)?.mode ?? "build";
+
+  // The `/` menu. Loaded once per env: the built-ins never change, and the
+  // repo's own commands change only when someone edits .claude/commands/,
+  // which is not worth a poll.
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/workspaces/${workspaceId}/envs/${envId}/commands`);
+        if (!res.ok) return;
+        const data = (await res.json()) as { commands?: SlashCommandInfo[] };
+        if (!cancelled) setCommands(data.commands ?? []);
+      } catch {
+        // A missing command list costs autocomplete, not the ability to type
+        // the command — so there is nothing worth interrupting the user over.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, envId]);
+
+  async function selectMode(next: ChatMode) {
+    if (next === mode) return;
+    // Before the first message there is no session to store the mode on, and
+    // that is exactly when someone is most likely to want to plan. Create one
+    // rather than refusing — the sidebar's "New chat" does the same thing.
+    let sessionId = activeSessionId;
+    if (!sessionId) {
+      const created = await createSessionApi(null);
+      if (!created) return;
+      setSessions((prev) => [created, ...(prev || [])]);
+      setActive(created.id);
+      setSessionStates((prev) => ({
+        ...prev,
+        [created.id]: { ...emptySessionState(), messagesLoaded: true },
+      }));
+      sessionId = created.id;
+    }
+    await applyMode(sessionId, next);
+  }
+
+  function cycleMode() {
+    void selectMode(MODE_CYCLE[(MODE_CYCLE.indexOf(mode) + 1) % MODE_CYCLE.length]);
+  }
+
+  async function applyMode(activeSessionId: string, next: ChatMode) {
+    // Optimistic: the button is the only feedback, and waiting a round trip
+    // to light up reads as a dead control.
+    setSessions((prev) =>
+      (prev || []).map((s) => (s.id === activeSessionId ? { ...s, mode: next } : s))
+    );
+    try {
+      const res = await fetch(
+        `/api/workspaces/${workspaceId}/envs/${envId}/sessions/${activeSessionId}/mode`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: next }),
+        }
+      );
+      if (!res.ok) throw new Error(String(res.status));
+    } catch {
+      // Say so. Reverting the button and nothing else is how this read as a
+      // dead control rather than a failed request.
+      setSessions((prev) =>
+        (prev || []).map((s) => (s.id === activeSessionId ? { ...s, mode } : s))
+      );
+      toast.error(`Couldn't switch to ${MODE_LABEL[next]} mode — try again.`);
+    }
+  }
+
   async function interrupt() {
     if (active == null || active === "legacy") return;
     const sessionId = active;
@@ -1350,7 +1546,12 @@ export function EnvironmentChat({
     }
     for (const s of sessions || []) {
       // Agent-tagged sessions live in the Agents section, not in History.
+      // Agent chat threads have their own section above. Task sessions are
+      // shown under the agent that ran them, not in History — including a
+      // workflow step that runs as the main agent, which has no agentId and
+      // would otherwise land here next to real conversations.
       if (s.agent) continue;
+      if (s.kind === "task") continue;
       tabs.push({
         id: s.id,
         label: s.title || "New session",
@@ -1416,16 +1617,38 @@ export function EnvironmentChat({
               <ul className="space-y-0.5 px-1">
                 {pinnedAgents.map((a) => {
                   const agentSession = (sessions || []).find(
-                    (s) => s.agent?.id === a.id
+                    (s) => s.agent?.id === a.id && s.kind !== "task"
                   );
                   const isActive =
                     agentSession != null && active === agentSession.id;
                   const isStreaming =
                     agentSession != null &&
-                    !!sessionStates[agentSession.id]?.controller;
+                    (!!sessionStates[agentSession.id]?.controller ||
+                      runningSessionIds.has(agentSession.id));
+                  const agentTasks = (sessions || []).filter(
+                    (s) => s.kind === "task" && s.agent?.id === a.id
+                  );
+                  const runningTaskCount = agentTasks.filter(
+                    (t) => t.taskStatus === "running" || runningSessionIds.has(t.id)
+                  ).length;
+                  // Running tasks always show, however many; finished ones
+                  // are capped so the list stays a shortcut rather than an
+                  // archive. Open a task to see the full thread.
+                  const visibleTasks = openTaskLists[a.id]
+                    ? [
+                        ...agentTasks.filter(
+                          (t) => t.taskStatus === "running" || runningSessionIds.has(t.id)
+                        ),
+                        ...agentTasks
+                          .filter(
+                            (t) => !(t.taskStatus === "running" || runningSessionIds.has(t.id))
+                          )
+                          .slice(0, 5),
+                      ]
+                    : [];
                   return (
+                    <Fragment key={a.id}>
                     <li
-                      key={a.id}
                       className={cn(
                         "group flex items-center gap-1.5 rounded-md px-2 py-1.5 cursor-pointer transition-smooth",
                         isActive
@@ -1445,7 +1668,78 @@ export function EnvironmentChat({
                           aria-label="Thinking…"
                         />
                       )}
-                    </li>
+                      {agentTasks.length > 0 && (
+                        <button
+                          type="button"
+                          // Stop the click reaching the row, which opens the
+                          // agent's chat — expanding the task list and
+                          // navigating away from what you were reading are
+                          // not the same intent.
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenTaskLists((prev) => ({
+                              ...prev,
+                              [a.id]: !prev[a.id],
+                            }));
+                          }}
+                          className="flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-mono text-muted-foreground hover:bg-muted hover:text-foreground"
+                          aria-expanded={!!openTaskLists[a.id]}
+                          aria-label={`${openTaskLists[a.id] ? "Hide" : "Show"} tasks for ${a.name}`}
+                          title={`${agentTasks.length} task${agentTasks.length === 1 ? "" : "s"}`}
+                        >
+                          {runningTaskCount > 0 ? (
+                            <span className="text-primary tabular-nums">
+                              {runningTaskCount}
+                            </span>
+                          ) : (
+                            <span className="tabular-nums opacity-70">
+                              {agentTasks.length}
+                            </span>
+                          )}
+                          {openTaskLists[a.id] ? (
+                            <ChevronDown className="size-3" />
+                          ) : (
+                            <ChevronRight className="size-3" />
+                          )}
+                        </button>
+                      )}
+                      </li>
+                      {/* Work this specialist was handed. Nested under it
+                          rather than in History, because a task belongs to
+                          the agent that ran it and History is for threads a
+                          person started. Newest few only — tasks accumulate
+                          far faster than conversations. */}
+                      {visibleTasks.map((t) => {
+                        const taskActive = active === t.id;
+                        const taskRunning =
+                          t.taskStatus === "running" ||
+                          runningSessionIds.has(t.id);
+                        return (
+                          <li
+                            key={t.id}
+                            className={cn(
+                              "flex items-center gap-1.5 rounded-md pl-7 pr-2 py-1 cursor-pointer transition-smooth",
+                              taskActive
+                                ? "bg-primary/10 text-primary"
+                                : "hover:bg-muted text-muted-foreground"
+                            )}
+                            onClick={() => setActive(t.id)}
+                            title={t.title ?? "Task"}
+                          >
+                            <span className="flex-1 min-w-0 truncate text-[11px] font-mono">
+                              {t.title ?? "Task"}
+                            </span>
+                            {taskRunning ? (
+                              <Loader2 className="size-3 shrink-0 text-primary animate-spin" />
+                            ) : (
+                              <span className="shrink-0 text-[10px] opacity-60">
+                                {t.taskStatus === "done" ? "✓" : "✗"}
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </Fragment>
                   );
                 })}
               </ul>
@@ -1464,7 +1758,9 @@ export function EnvironmentChat({
               <ul className="space-y-0.5 px-1">
                 {sessionTabs.map((t) => {
                   const isActive = active === t.id;
-                  const isStreaming = !!sessionStates[t.id]?.controller;
+                  const isStreaming =
+                    !!sessionStates[t.id]?.controller ||
+                    runningSessionIds.has(t.id);
                   return (
                     <li
                       key={t.id}
@@ -1568,10 +1864,14 @@ export function EnvironmentChat({
               Run security scan
             </Button>
           )}
-          {sending && !currentRunIsSlackTriggered && (
+          {sending && (
             <span className="shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/30 text-[11px] font-mono">
               <Loader2 className="size-3 animate-spin" />
-              AI is working…
+              {slackTurn
+                ? slackTurn.senderName
+                  ? `Reading ${slackTurn.senderName}'s reply…`
+                  : "Reading the Slack reply…"
+                : "AI is working…"}
               {queuedCount > 0 && (
                 <span className="text-[10px] text-primary/70">
                   · {queuedCount} queued
@@ -1721,28 +2021,17 @@ export function EnvironmentChat({
             }
             initialTopMostItemIndex={Math.max(0, visibleMessages.length - 1)}
             increaseViewportBy={{ top: 400, bottom: 400 }}
-            components={{
-              Header: () => <div className="h-6" />,
-              Footer: () => (
-                // Generous bottom padding so the last bubble + the live reply
-                // never sit flush against the composer — keeps the text
-                // visible above the input box at all scroll positions.
-                <div className="px-6 pb-16 space-y-5">
-                  {live && !currentRunIsSlackTriggered && (
-                    <LiveBubble
-                      live={live}
-                      debugMode={debugMode}
-                      workspaceId={workspaceId}
-                      envId={envId}
-                    />
-                  )}
-                  {error && (
-                    <Alert variant="destructive">
-                      <AlertDescription>{error}</AlertDescription>
-                    </Alert>
-                  )}
-                </div>
-              ),
+            // Must be the module-level constant, and the live bubble's data
+            // must travel by `context` — see VIRTUOSO_COMPONENTS.
+            components={VIRTUOSO_COMPONENTS}
+            context={{
+              live,
+              debugMode,
+              workspaceId,
+              envId,
+              error,
+              hideLiveBubble: currentRunIsSlackTriggered,
+              slackReplyFrom: slackTurn?.senderName ?? null,
             }}
             itemContent={(_index, m) => (
               <div className="px-6 pb-5 flex flex-col">
@@ -1833,11 +2122,18 @@ export function EnvironmentChat({
           <Composer
             ref={composerRef}
             sending={sending}
+            envProvisioning={
+              containerStatus === "building" || containerStatus === "starting"
+            }
             hasPendingFiles={pendingFiles.length > 0}
             onSend={(text) => void send(text)}
             onInterrupt={interrupt}
             onAttachClick={() => fileInputRef.current?.click()}
             onPasteFiles={enqueueFiles}
+            mode={mode}
+            onCycleMode={cycleMode}
+            onSelectMode={(m) => void selectMode(m)}
+            commands={commands}
           />
         </div>
       </div>
@@ -1858,15 +2154,43 @@ const Composer = forwardRef<
   ComposerHandle,
   {
     sending: boolean;
+    /** The env is still coming up. Never disables input — only says so. */
+    envProvisioning?: boolean;
     hasPendingFiles: boolean;
     onSend: (text: string) => void;
     onInterrupt: () => void;
     onAttachClick: () => void;
     onPasteFiles: (files: File[]) => void;
+    mode: ChatMode;
+    onCycleMode: () => void;
+    onSelectMode: (mode: ChatMode) => void;
+    commands: SlashCommandInfo[];
   }
 >(function Composer(props, ref) {
   const [draft, setDraft] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Slash autocomplete. Only while the *first* token is being typed: a `/`
+  // further into the message is a path or a date, and popping a menu over
+  // those would fight the user rather than help them.
+  const slashQuery = /^\/([a-zA-Z][\w:-]*)?$/.exec(draft)?.[1] ?? (draft === "/" ? "" : null);
+  const matches = useMemo(() => {
+    if (slashQuery === null) return [];
+    const q = slashQuery.toLowerCase();
+    return props.commands.filter((c) => c.name.toLowerCase().startsWith(q)).slice(0, 8);
+  }, [props.commands, slashQuery]);
+  const [highlight, setHighlight] = useState(0);
+  // Keep the cursor inside the list as it shrinks under the user's typing.
+  useEffect(() => {
+    setHighlight((h) => (h < matches.length ? h : 0));
+  }, [matches.length]);
+
+  function pickCommand(command: SlashCommandInfo) {
+    // Trailing space so the argument hint is the next thing they type into.
+    setDraft(`/${command.name} `);
+    textareaRef.current?.focus();
+  }
 
   useImperativeHandle(
     ref,
@@ -1888,29 +2212,93 @@ const Composer = forwardRef<
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    // The autocomplete owns the arrows, Tab and Enter while it is open —
+    // otherwise Enter sends `/rev` as a literal message.
+    if (matches.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setHighlight((h) => (h + 1) % matches.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setHighlight((h) => (h - 1 + matches.length) % matches.length);
+        return;
+      }
+      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+        e.preventDefault();
+        pickCommand(matches[highlight]!);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setDraft("");
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       submit();
     }
   }
 
+  // One bordered surface, with the controls on a toolbar inside it. The
+  // previous row put an icon button, a pill and the textarea side by side at
+  // different heights, so they read as three unrelated things rather than one
+  // composer. The border moves to the wrapper and the textarea goes bare.
   return (
-    <div className="flex gap-2 items-end">
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="size-10 shrink-0"
-        onClick={props.onAttachClick}
-        title="Attach files"
+    <div className="relative">
+      {matches.length > 0 && (
+        <div className="absolute bottom-full left-0 z-20 mb-1 w-full max-w-md overflow-hidden rounded-md border bg-popover shadow-md">
+          {matches.map((c, i) => (
+            <button
+              key={c.name}
+              type="button"
+              // mousedown, not click: click fires after the textarea has
+              // already lost focus, which closes the list out from under it.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                pickCommand(c);
+              }}
+              onMouseEnter={() => setHighlight(i)}
+              className={cn(
+                "flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-sm",
+                i === highlight ? "bg-accent text-accent-foreground" : "text-foreground"
+              )}
+            >
+              <span className="font-mono text-xs">/{c.name}</span>
+              {c.argumentHint && (
+                <span className="font-mono text-[11px] text-muted-foreground">{c.argumentHint}</span>
+              )}
+              <span className="ml-auto truncate pl-3 text-[11px] text-muted-foreground">
+                {c.description}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div
+        className={cn(
+          "rounded-md border bg-muted/40 transition-smooth focus-within:border-ring/60",
+          props.mode === "plan" && "border-amber-500/40",
+          props.mode === "docs" && "border-sky-500/40",
+          props.mode === "build" && "border-input"
+        )}
       >
-        <Paperclip className="size-4" />
-      </Button>
       <Textarea
         ref={textareaRef}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={onKeyDown}
+        onKeyDown={(e) => {
+          // Shift+Tab cycles the mode, the way Claude Code does it — the
+          // control is for people who are already typing.
+          if (e.key === "Tab" && e.shiftKey) {
+            e.preventDefault();
+            props.onCycleMode();
+            return;
+          }
+          onKeyDown(e);
+        }}
         onPaste={(e) => {
           const pasted = Array.from(e.clipboardData?.files ?? []);
           if (pasted.length === 0) return;
@@ -1920,33 +2308,130 @@ const Composer = forwardRef<
         rows={2}
         dir="auto"
         placeholder={
-          props.sending
+          props.mode === "plan"
+            ? "Plan mode — the agent will research and propose, not change anything"
+            : props.mode === "docs"
+            ? "Docs mode — ask for a PRD, a tech spec, an ADR, a runbook…"
+            : props.sending
             ? "AI is working — your next message will be queued"
-            : "Ask anything about this environment…  (Enter to send, Shift+Enter for new line)"
+            : props.envProvisioning
+              ? "The environment is still coming up — tell me what you want to build in the meantime"
+              : "Ask anything about this environment…  (Enter to send, Shift+Enter for new line)"
         }
-        className="resize-none bg-muted/40"
+        className="resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
       />
-      {props.sending && !canSend ? (
-        <Button
-          onClick={props.onInterrupt}
-          size="icon"
-          variant="destructive"
-          className="size-10 shrink-0"
-          title="Stop the current turn"
-        >
-          <X className="size-4" />
-        </Button>
-      ) : (
-        <Button
-          onClick={submit}
-          disabled={!canSend}
-          size="icon"
-          className="size-10 shrink-0"
-          title={props.sending ? "Queue this message" : "Send"}
-        >
-          <Send className="size-4" />
-        </Button>
-      )}
+      <div className="flex items-center gap-1 px-2 pb-2">
+        <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
+                title="Attach files, switch mode, run a command"
+              >
+                <Plus className="size-4" />
+              </Button>
+            }
+          />
+          <DropdownMenuContent align="start" side="top" className="w-72">
+            <DropdownMenuItem onClick={props.onAttachClick}>
+              <Paperclip className="size-4" />
+              Attach files
+            </DropdownMenuItem>
+
+            <DropdownMenuSeparator />
+            {/* Base UI ties a GroupLabel to its Group through context and
+                throws outright when there isn't one — a label on its own
+                takes the whole page down. */}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                Mode · Shift+Tab
+              </DropdownMenuLabel>
+              {MODE_CYCLE.map((m) => (
+                <DropdownMenuItem
+                  key={m}
+                  onClick={() => props.onSelectMode(m)}
+                  className="flex-col items-start gap-0.5"
+                >
+                  <span className="flex w-full items-center gap-2">
+                    <Check className={cn("size-3.5", props.mode !== m && "opacity-0")} />
+                    <span
+                      className={cn(m === "plan" && "text-amber-400", m === "docs" && "text-sky-400")}
+                    >
+                      {MODE_LABEL[m]}
+                    </span>
+                  </span>
+                  {/* The hint carries the mode's name as its first word; drop
+                      it rather than repeat the label on the line above. */}
+                  <span className="pl-[1.375rem] text-[11px] text-muted-foreground">
+                    {MODE_HINT[m].replace(/^\w+ mode: /, "")}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuGroup>
+
+            {props.commands.length > 0 && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup className="max-h-56 overflow-y-auto">
+                  <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                    Commands · type /
+                  </DropdownMenuLabel>
+                  {props.commands.map((c) => (
+                    <DropdownMenuItem key={c.name} onClick={() => pickCommand(c)}>
+                      <span className="font-mono text-xs">/{c.name}</span>
+                      <span className="ml-auto truncate pl-2 text-[11px] text-muted-foreground">
+                        {c.description}
+                      </span>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        {/* The mode is enforcement, not decoration — when it is anything other
+            than Build it stays visible outside the menu. Clicking resets. */}
+        {props.mode !== "build" && (
+          <button
+            type="button"
+            onClick={() => props.onSelectMode("build")}
+            className={cn(
+              "h-6 shrink-0 rounded-full border px-2 font-mono text-[11px] transition-smooth",
+              props.mode === "plan" && "border-amber-500/40 bg-amber-500/15 text-amber-300",
+              props.mode === "docs" && "border-sky-500/40 bg-sky-500/15 text-sky-300"
+            )}
+            title={`${MODE_HINT[props.mode]} Click to return to Build.`}
+          >
+            {MODE_LABEL[props.mode]}
+          </button>
+        )}
+        <span className="ml-auto" />
+        {props.sending && !canSend ? (
+          <Button
+            onClick={props.onInterrupt}
+            size="icon"
+            variant="destructive"
+            className="size-8 shrink-0"
+            title="Stop the current turn"
+          >
+            <X className="size-4" />
+          </Button>
+        ) : (
+          <Button
+            onClick={submit}
+            disabled={!canSend}
+            size="icon"
+            className="size-8 shrink-0"
+            title={props.sending ? "Queue this message" : "Send"}
+          >
+            <Send className="size-4" />
+          </Button>
+        )}
+        </div>
+      </div>
     </div>
   );
 });
@@ -2178,13 +2663,17 @@ const MessageBubble = memo(function MessageBubble({
     );
   }
 
+  // The agent's own words are not a card. A bubble is for something sent by
+  // someone else — the user's messages keep theirs. Boxing every reply makes
+  // a long answer read as a quoted document instead of someone talking, and
+  // it wastes the margins the text needs. Tool calls stay boxed: those ARE
+  // discrete objects, and the contrast is what makes them scannable.
   return (
     <div className="flex justify-start">
-      <div className="flex flex-col items-start gap-1 max-w-[85%] min-w-0">
+      <div className="flex flex-col items-start gap-1 w-full min-w-0">
         <div
           className={cn(
-            "rounded-md px-4 py-3 text-sm w-full min-w-0 max-w-full overflow-hidden",
-            "bg-muted/50 text-foreground border border-border/60"
+            "text-sm w-full min-w-0 max-w-full overflow-hidden text-foreground"
           )}
         >
           {thinking && <ThinkingBlock text={thinking} />}
@@ -2278,6 +2767,91 @@ function MessageTimestamp({ createdAt }: { createdAt: string }) {
   );
 }
 
+/**
+ * Everything the list's Footer needs. It travels through Virtuoso's `context`
+ * prop rather than closing over the Chat render — see VIRTUOSO_COMPONENTS.
+ */
+type ChatListContext = {
+  live: LiveAssistant | null;
+  debugMode: boolean;
+  workspaceId: string;
+  envId: string;
+  error: string | null;
+  /** The whole turn belongs to Slack — don't flash its internals at the asker. */
+  hideLiveBubble: boolean;
+  /** Who answered on Slack, when known — names the placeholder. */
+  slackReplyFrom: string | null;
+};
+
+function ChatListHeader() {
+  return <div className="h-6" />;
+}
+
+function ChatListFooter({ context }: { context?: ChatListContext }) {
+  if (!context) return null;
+  const { live, debugMode, workspaceId, envId, error, hideLiveBubble, slackReplyFrom } =
+    context;
+  return (
+    // Generous bottom padding so the last bubble + the live reply never sit
+    // flush against the composer — keeps the text visible above the input box
+    // at all scroll positions.
+    <div className="px-6 pb-16 space-y-5">
+      {live && !hideLiveBubble && (
+        <LiveBubble
+          live={live}
+          debugMode={debugMode}
+          workspaceId={workspaceId}
+          envId={envId}
+        />
+      )}
+      {/* A Slack-triggered turn hides its internals on purpose — the asker
+          delegated a question and wants the conclusion, not the back and
+          forth. Hiding ALL of it left the chat looking dead for the length
+          of the turn, which is how a working feature gets reported as
+          broken. One line: something is happening, and it is theirs. */}
+      {live && hideLiveBubble && (
+        <div className="flex justify-start">
+          <div className="flex items-center gap-2 rounded-md border border-border/60 bg-muted/50 px-4 py-3 text-sm text-muted-foreground">
+            <Loader2 className="size-3.5 shrink-0 animate-spin text-primary" />
+            <span>
+              {slackReplyFrom
+                ? `${slackReplyFrom} replied on Slack — working their answer into this.`
+                : "A reply came back on Slack — working it into this."}
+            </span>
+          </div>
+        </div>
+      )}
+      {error && (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Stable component identities for Virtuoso — this object must never be rebuilt.
+ *
+ * Virtuoso renders `components.Footer` as a component *type*. An inline
+ * `Footer: () => (...)` is a brand-new type on every Chat render, so React
+ * unmounts the entire footer subtree and mounts a fresh one each time —
+ * silently destroying any state inside it.
+ *
+ * That subtree hosts the live bubble, and with it the AskUserQuestion card. The
+ * env page polls every 2s while an agent turn is running, and a turn parked on a
+ * question counts as running — so the user's selection was wiped within two
+ * seconds of every click. It looked like the checkbox refused to stay ticked.
+ *
+ * The data therefore has to reach the footer by `context`: changing context
+ * re-renders these components, while their identity — and all their state —
+ * survives.
+ */
+const VIRTUOSO_COMPONENTS = {
+  Header: ChatListHeader,
+  Footer: ChatListFooter,
+};
+
 const LiveBubble = memo(function LiveBubble({
   live,
   debugMode,
@@ -2298,7 +2872,9 @@ const LiveBubble = memo(function LiveBubble({
   const hasSegments = live.segments.length > 0;
   return (
     <div className="flex justify-start">
-      <div className="max-w-[85%] rounded-md px-4 py-3 bg-muted/50 text-foreground text-sm border border-border/60">
+      {/* Same treatment as a finished assistant message — otherwise the reply
+          visibly changes shape at the moment streaming ends. */}
+      <div className="w-full min-w-0 text-foreground text-sm">
         {live.thinking && <ThinkingBlock text={live.thinking} defaultOpen />}
         {hasSegments && (
           <SegmentsRenderer
@@ -2306,6 +2882,7 @@ const LiveBubble = memo(function LiveBubble({
             toolLatencies={debugMode ? live.debug.toolLatencies : undefined}
             workspaceId={workspaceId}
             envId={envId}
+            subagentProgress={live.subagentProgress}
           />
         )}
         <div
@@ -2659,9 +3236,12 @@ function DiffBlock({ oldText, newText }: { oldText: string; newText: string }) {
 function ToolCallCard({
   tc,
   durationMs,
+  progress,
 }: {
   tc: { name: string; input: unknown };
   durationMs?: number;
+  /** Live heartbeat for an in-flight `Agent` delegation. Absent once it returns. */
+  progress?: { toolName: string; step: number };
 }) {
   const name = tc.name;
   const input = tc.input;
@@ -2787,6 +3367,53 @@ function ToolCallCard({
     );
   }
 
+  // --- Agent (delegation to a workspace specialist) -------------------------
+  // Falls to the generic card otherwise, which renders a bare "Agent" chip
+  // with nothing in it — so a hand-off to QA looked identical to nothing
+  // having happened. The brief is the interesting part: it is the only thing
+  // the specialist sees, and reading it is how you tell a good delegation
+  // from a vague one.
+  const isAsyncDelegation = name.endsWith("__delegate_task");
+  if (name === "Agent" || name === "Task" || isAsyncDelegation) {
+    // The two spellings carry the same idea under different field names:
+    // the blocking SDK tool and the async one that runs in its own session.
+    const specialist =
+      asString(getField(input, "subagent_type")) ??
+      asString(getField(input, "agent_slug"));
+    const description =
+      asString(getField(input, "description")) ?? asString(getField(input, "title"));
+    const brief =
+      asString(getField(input, "prompt")) ?? asString(getField(input, "brief")) ?? "";
+    return (
+      <ToolCardShell
+        label={isAsyncDelegation ? "Handed to" : "Delegated"}
+        target={specialist ? `→ ${specialist}` : undefined}
+        suffix={description}
+        durationMs={durationMs}
+      >
+        {progress && (
+          <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-sky-400/90">
+            <Loader2 className="size-3 animate-spin shrink-0" />
+            <span className="truncate">{friendlyToolName(progress.toolName)}</span>
+            <span className="opacity-60 shrink-0 tabular-nums">
+              step {progress.step}
+            </span>
+          </div>
+        )}
+        {brief && (
+          <details className="mt-1 group">
+            <summary className="cursor-pointer select-none text-[11px] opacity-60 hover:opacity-100">
+              the brief it was given
+            </summary>
+            <div className="mt-1 rounded border border-border/50 bg-background/40 px-2 py-1 text-[11px] text-foreground/80 whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
+              {brief}
+            </div>
+          </details>
+        )}
+      </ToolCardShell>
+    );
+  }
+
   // --- Fallback -------------------------------------------------------------
   const filePath = asString(getField(input, "file_path"));
   return (
@@ -2835,6 +3462,18 @@ function ToolCardShell({
   );
 }
 
+/**
+ * Raw SDK tool names for the live delegation heartbeat. The MCP ones are
+ * unreadable as-is (`mcp__withvibe-browser__fill`), and this line exists
+ * precisely so a non-technical person can see that something real is
+ * happening.
+ */
+function friendlyToolName(raw: string): string {
+  const mcp = raw.match(/^mcp__withvibe-([a-z-]+)__(.+)$/);
+  if (mcp) return `${mcp[1]}: ${mcp[2].replace(/_/g, " ")}`;
+  return raw;
+}
+
 function formatToolDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
   if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
@@ -2875,6 +3514,7 @@ const SegmentsRenderer = memo(function SegmentsRenderer({
   toolLatencies,
   workspaceId,
   envId,
+  subagentProgress,
 }: {
   segments: MessageSegment[];
   /** Same shape as ToolCallsList — per-id latency map, debug-only. */
@@ -2882,6 +3522,8 @@ const SegmentsRenderer = memo(function SegmentsRenderer({
   /** Needed by the question card to post its answer back. */
   workspaceId?: string;
   envId?: string;
+  /** Live-turn only: what each in-flight delegation is doing, keyed by its tool_use id. */
+  subagentProgress?: Record<string, { toolName: string; step: number }>;
 }) {
   return (
     <div className="space-y-2">
@@ -2919,6 +3561,7 @@ const SegmentsRenderer = memo(function SegmentsRenderer({
                 ? toolLatencies[seg.id].durationMs
                 : undefined
             }
+            progress={seg.id ? subagentProgress?.[seg.id] : undefined}
           />
         )
       )}

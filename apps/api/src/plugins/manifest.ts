@@ -83,3 +83,53 @@ export const PluginManifest = z.object({
 });
 
 export type PluginManifestT = z.infer<typeof PluginManifest>;
+
+// Runtime conventions every plugin agrees on. These are intentionally NOT
+// in the manifest — see the PluginManifest JSDoc above for the rationale
+// (description vs. configuration). When you change one of these, it's a platform-wide
+// breaking change for every existing plugin.
+export const PLUGIN_LISTEN_PORT = 8080;
+export const PLUGIN_HEALTH_PATH = "/";
+
+export function parsePluginManifest(raw: unknown): PluginManifestT {
+  return PluginManifest.parse(normalizeLegacyManifest(raw));
+}
+
+// Tolerate plugin definitions written under the pre-simplification manifest
+// schema (had `launch`, `ui.iframePath`, `ui.needsWebsocket`, `mcp.endpoint`,
+// `defaultEnabledInEnv`, no `description`). The old fields are stripped /
+// remapped before the strict zod parse runs. New submissions never go through
+// this path — only stored DB rows do.
+function normalizeLegacyManifest(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const m = { ...(raw as Record<string, unknown>) };
+  if (m.launch !== undefined) delete m.launch;
+  if (m.permissions !== undefined) delete m.permissions;
+  if (m.defaultEnabledInEnv !== undefined) delete m.defaultEnabledInEnv;
+  if (typeof m.description !== "string" || !m.description.trim()) {
+    // Synthesize a placeholder description from the name so the strict schema
+    // accepts the row. Publishers can fix it on next install.
+    m.description = typeof m.name === "string" ? m.name : "(legacy plugin — no description)";
+  }
+  if (m.ui && typeof m.ui === "object") {
+    const ui = { ...(m.ui as Record<string, unknown>) };
+    if (ui.path === undefined && typeof ui.iframePath === "string") {
+      ui.path = ui.iframePath;
+    }
+    if (ui.websocket === undefined && typeof ui.needsWebsocket === "boolean") {
+      ui.websocket = ui.needsWebsocket;
+    }
+    delete ui.iframePath;
+    delete ui.needsWebsocket;
+    m.ui = ui;
+  }
+  if (m.mcp && typeof m.mcp === "object") {
+    const mcp = { ...(m.mcp as Record<string, unknown>) };
+    if (mcp.path === undefined && typeof mcp.endpoint === "string") {
+      mcp.path = mcp.endpoint;
+    }
+    delete mcp.endpoint;
+    m.mcp = mcp;
+  }
+  return m;
+}

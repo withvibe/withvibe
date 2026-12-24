@@ -1,10 +1,14 @@
 import { Global, Module } from "@nestjs/common";
 import { AuthModule } from "../auth/auth.module";
 import { DockerService } from "./docker.service";
+import { ComposeDiscoveryService } from "./compose-discovery.service";
+import { EdgeNetworkingService } from "./edge-networking.service";
+import { EdgeReconcilerService } from "./edge-reconciler.service";
 import { DockerContainerController } from "./docker.controller";
 import { DbViewerService } from "./db-viewer.service";
 import { DbViewerController } from "./db-viewer.controller";
 import { DockerMcpService } from "./docker-mcp.service";
+import { DbQueryService } from "./db-query.service";
 import { BrowserSidecarService } from "./browser-sidecar.service";
 import { BrowserSidecarController } from "./browser-sidecar.controller";
 import { QaViewGateway } from "./qa-view.gateway";
@@ -32,8 +36,14 @@ import { CodeTunnelController } from "./code-tunnel.controller";
   ],
   providers: [
     DockerService,
+    // Internal collaborators behind the DockerService facade — not exported;
+    // every consumer keeps going through DockerService.
+    ComposeDiscoveryService,
+    EdgeNetworkingService,
+    EdgeReconcilerService,
     DbViewerService,
     DockerMcpService,
+    DbQueryService,
     BrowserSidecarService,
     QaViewGateway,
     QaViewHttpProxy,
@@ -48,6 +58,7 @@ import { CodeTunnelController } from "./code-tunnel.controller";
     DockerService,
     DbViewerService,
     DockerMcpService,
+    DbQueryService,
     BrowserSidecarService,
     QaViewGateway,
     QaViewHttpProxy,

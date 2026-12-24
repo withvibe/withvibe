@@ -1,15 +1,6 @@
-import {
-  ConflictException,
-  GoneException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { ConflictException, GoneException, Injectable, NotFoundException } from "@nestjs/common";
 import { PrismaService } from "../prisma/prisma.service";
-import {
-  CLI_AUTH_CODE_TTL_MS,
-  generateCliAuthCode,
-  generateCliToken,
-} from "./cli-token.util";
+import { CLI_AUTH_CODE_TTL_MS, generateCliAuthCode, generateCliToken } from "./cli-token.util";
 
 export type InitiateResult = {
   code: string;
@@ -17,9 +8,7 @@ export type InitiateResult = {
 };
 
 export type CodeStatus =
-  | { status: "pending"; label: string | null }
-  | { status: "confirmed"; token: string }
-  | { status: "expired" };
+  { status: "pending"; label: string | null } | { status: "confirmed"; token: string } | { status: "expired" };
 
 @Injectable()
 export class CliAuthService {
@@ -95,8 +84,7 @@ export class CliAuthService {
     }
 
     const { secret, hash } = generateCliToken();
-    const label =
-      codeRow.label || `CLI device (${new Date().toISOString().slice(0, 10)})`;
+    const label = codeRow.label || `CLI device (${new Date().toISOString().slice(0, 10)})`;
 
     await this.prisma.client.$transaction(async (tx) => {
       await tx.cliToken.create({

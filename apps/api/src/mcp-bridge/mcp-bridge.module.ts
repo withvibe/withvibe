@@ -15,14 +15,7 @@ import { McpRegistryService } from "./mcp-registry.service";
  * an alternate transport.
  */
 @Module({
-  imports: [
-    McpTokenModule,
-    ChatModule,
-    DockerModule,
-    AgentsModule,
-    EnvCloneModule,
-    SlackModule,
-  ],
+  imports: [McpTokenModule, ChatModule, DockerModule, AgentsModule, EnvCloneModule, SlackModule],
   controllers: [McpController],
   providers: [McpRegistryService],
 })

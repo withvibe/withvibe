@@ -21,22 +21,14 @@ import { DemoModule } from "../demo/demo.module";
       useFactory: (config: ConfigService) => {
         const secret = config.get<string>("INTERNAL_JWT_SECRET");
         if (!secret) {
-          throw new Error(
-            "INTERNAL_JWT_SECRET is not set — configure it in apps/api/.env"
-          );
+          throw new Error("INTERNAL_JWT_SECRET is not set — configure it in apps/api/.env");
         }
         return { secret };
       },
     }),
   ],
   controllers: [AuthController, GoogleAuthController],
-  providers: [
-    AuthService,
-    JwtStrategy,
-    GoogleStrategy,
-    GoogleOAuthGuard,
-    CliTokenStrategy,
-  ],
+  providers: [AuthService, JwtStrategy, GoogleStrategy, GoogleOAuthGuard, CliTokenStrategy],
   exports: [PassportModule, JwtModule, AuthService],
 })
 export class AuthModule {}

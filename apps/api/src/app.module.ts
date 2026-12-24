@@ -19,24 +19,31 @@ import { StorageModule } from "./storage/storage.module";
 import { AgentSeedModule } from "./agents/agent-seed.module";
 import { EnvsModule } from "./envs/envs.module";
 import { DockerModule } from "./docker/docker.module";
+import { ComputeModule } from "./compute/compute.module";
+import { EnvSpecModule } from "./env-spec/env-spec.module";
 import { PortsModule } from "./ports/ports.module";
 import { TemplatesModule } from "./templates/templates.module";
 import { AgentsModule } from "./agents/agents.module";
 import { ChatModule } from "./chat/chat.module";
 import { TerminalModule } from "./terminal/terminal.module";
 import { GitModule } from "./git/git.module";
+import { GitProxyModule } from "./git-proxy/git-proxy.module";
 import { McpBridgeModule } from "./mcp-bridge/mcp-bridge.module";
 import { RunnerModule } from "./runner/runner.module";
 import { SlackModule } from "./slack/slack.module";
 import { PluginsModule } from "./plugins/plugins.module";
 import { AllExceptionsFilter } from "./common/all-exceptions.filter";
 import { SessionRotationInterceptor } from "./auth/session-rotation.interceptor";
+import { cloudTestImports } from "./common/cloud-test-composition";
 import { RequestContextInterceptor } from "./common/request-context.interceptor";
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      // The isolated local product runner supplies its own complete env and
+      // fresh DB; never accidentally import a developer's existing DB/config.
+      ignoreEnvFile: process.env.WITHVIBE_ISOLATED_DEV === "true",
       envFilePath: [".env", ".env.local"],
     }),
     // Structured logging via pino. Every log line is JSON in prod (grep-able
@@ -61,9 +68,7 @@ import { RequestContextInterceptor } from "./common/request-context.interceptor"
         // stays high.
         autoLogging: {
           ignore: (req: IncomingMessage) =>
-            req.url === "/api/health" ||
-            req.url === "/health" ||
-            req.url === "/api/health/me",
+            req.url === "/api/health" || req.url === "/health" || req.url === "/api/health/me",
         },
         // Don't dump the entire request/response — just the fields useful for
         // postmortems. Keeps each line small enough to be readable.
@@ -107,14 +112,18 @@ import { RequestContextInterceptor } from "./common/request-context.interceptor"
     TemplatesModule,
     EnvsModule,
     DockerModule,
+    ComputeModule,
+    EnvSpecModule,
     AgentsModule,
     ChatModule,
     TerminalModule,
     GitModule,
+    GitProxyModule,
     McpBridgeModule,
     RunnerModule,
     SlackModule,
     PluginsModule,
+    ...cloudTestImports(),
   ],
   controllers: [HealthController],
   providers: [

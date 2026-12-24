@@ -1,11 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import type { WebSocket } from "ws";
-import type {
-  BrowserOps,
-  WaitState,
-  WaitUntil,
-} from "./qa-browser-ops";
+import type { BrowserOps, WaitState, WaitUntil } from "./qa-browser-ops";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 type Pairing = {
@@ -15,10 +11,7 @@ type Pairing = {
   pageUrl: string | null;
   pageTitle: string | null;
   lastSeenAt: Date;
-  pendingByRequestId: Map<
-    string,
-    { resolve: (v: unknown) => void; reject: (err: Error) => void; op: string }
-  >;
+  pendingByRequestId: Map<string, { resolve: (v: unknown) => void; reject: (err: Error) => void; op: string }>;
 };
 
 type ExtensionMessage =
@@ -49,11 +42,7 @@ export class UserBrowserBridgeService {
   // each owns their own pairing — the agent uses the speaker's pairing.
   private readonly pairings = new Map<string, Pairing>();
 
-  registerPairing(args: {
-    envId: string;
-    userId: string;
-    socket: WebSocket;
-  }): { ok: true } {
+  registerPairing(args: { envId: string; userId: string; socket: WebSocket }): { ok: true } {
     const key = pairKey(args.envId, args.userId);
     const existing = this.pairings.get(key);
     if (existing && existing.socket !== args.socket) {
@@ -78,9 +67,7 @@ export class UserBrowserBridgeService {
       lastSeenAt: new Date(),
       pendingByRequestId: new Map(),
     });
-    this.logger.info(
-      `QA-browser extension paired: env=${args.envId} user=${args.userId}`
-    );
+    this.logger.info(`QA-browser extension paired: env=${args.envId} user=${args.userId}`);
     return { ok: true };
   }
 
@@ -92,17 +79,10 @@ export class UserBrowserBridgeService {
       pending.reject(new Error("Extension disconnected"));
     }
     this.pairings.delete(key);
-    this.logger.info(
-      `QA-browser extension unpaired: env=${args.envId} user=${args.userId}`
-    );
+    this.logger.info(`QA-browser extension unpaired: env=${args.envId} user=${args.userId}`);
   }
 
-  handleMessage(args: {
-    envId: string;
-    userId: string;
-    socket: WebSocket;
-    raw: string;
-  }) {
+  handleMessage(args: { envId: string; userId: string; socket: WebSocket; raw: string }) {
     const pairing = this.pairings.get(pairKey(args.envId, args.userId));
     if (!pairing || pairing.socket !== args.socket) return;
     let msg: ExtensionMessage;
@@ -118,8 +98,7 @@ export class UserBrowserBridgeService {
       case "page_state": {
         const next = msg as { pageUrl?: string; pageTitle?: string };
         if (typeof next.pageUrl === "string") pairing.pageUrl = next.pageUrl;
-        if (typeof next.pageTitle === "string")
-          pairing.pageTitle = next.pageTitle;
+        if (typeof next.pageTitle === "string") pairing.pageTitle = next.pageTitle;
         return;
       }
       case "rpc_response": {
@@ -129,24 +108,17 @@ export class UserBrowserBridgeService {
         if (msg.ok) {
           pending.resolve(msg.result);
         } else {
-          pending.reject(
-            new Error(msg.error || `${pending.op} failed in extension`)
-          );
+          pending.reject(new Error(msg.error || `${pending.op} failed in extension`));
         }
         return;
       }
       default: {
-        this.logger.warn(
-          `Unknown ext message type: ${(msg as { type?: string }).type}`
-        );
+        this.logger.warn(`Unknown ext message type: ${(msg as { type?: string }).type}`);
       }
     }
   }
 
-  status(args: {
-    envId: string;
-    userId: string;
-  }): {
+  status(args: { envId: string; userId: string }): {
     connected: boolean;
     pageUrl: string | null;
     pageTitle: string | null;
@@ -205,12 +177,7 @@ export class UserBrowserBridgeService {
     };
   }
 
-  private rpc<T>(args: {
-    envId: string;
-    userId: string;
-    op: string;
-    params: unknown;
-  }): Promise<T> {
+  private rpc<T>(args: { envId: string; userId: string; op: string; params: unknown }): Promise<T> {
     const pairing = this.pairings.get(pairKey(args.envId, args.userId));
     if (!pairing || pairing.socket.readyState !== 1) {
       return Promise.reject(
@@ -229,11 +196,7 @@ export class UserBrowserBridgeService {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         pairing.pendingByRequestId.delete(requestId);
-        reject(
-          new Error(
-            `Browser ${args.op} timed out after ${RPC_TIMEOUT_MS / 1000}s`
-          )
-        );
+        reject(new Error(`Browser ${args.op} timed out after ${RPC_TIMEOUT_MS / 1000}s`));
       }, RPC_TIMEOUT_MS);
       pairing.pendingByRequestId.set(requestId, {
         op: args.op,

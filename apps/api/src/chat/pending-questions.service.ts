@@ -10,15 +10,11 @@ export type PendingQuestion = {
 };
 
 export type QuestionAnswers = Record<string, string>;
-export type QuestionAnnotations = Record<
-  string,
-  { preview?: string; notes?: string }
->;
+export type QuestionAnnotations = Record<string, { preview?: string; notes?: string }>;
 
 /** What the waiting `canUseTool` call gets back. */
 export type QuestionOutcome =
-  | { answered: true; answers: QuestionAnswers; annotations?: QuestionAnnotations }
-  | { answered: false; reason: string };
+  { answered: true; answers: QuestionAnswers; annotations?: QuestionAnnotations } | { answered: false; reason: string };
 
 type Entry = {
   sessionId: string | null;
@@ -110,11 +106,9 @@ export class PendingQuestionsService {
         if (args.signal.aborted) {
           settle({ answered: false, reason: "The run was interrupted." });
         } else {
-          args.signal.addEventListener(
-            "abort",
-            () => settle({ answered: false, reason: "The run was interrupted." }),
-            { once: true }
-          );
+          args.signal.addEventListener("abort", () => settle({ answered: false, reason: "The run was interrupted." }), {
+            once: true,
+          });
         }
       }
     });
@@ -150,10 +144,7 @@ export class PendingQuestionsService {
   }
 
   /** Metadata for the answering endpoint's authorization check. */
-  peek(toolUseId: string): Pick<
-    Entry,
-    "sessionId" | "envId" | "askedOfUserId" | "questions"
-  > | null {
+  peek(toolUseId: string): Pick<Entry, "sessionId" | "envId" | "askedOfUserId" | "questions"> | null {
     const e = this.pending.get(toolUseId);
     if (!e) return null;
     return {

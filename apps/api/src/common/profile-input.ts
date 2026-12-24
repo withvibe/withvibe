@@ -28,10 +28,7 @@ function asPositionsArray(value: unknown): string[] {
  *
  * Each field is only returned if present in body so callers can do partial updates.
  */
-export function parseUserProfileInput(body: {
-  positions?: unknown;
-  bio?: unknown;
-}): {
+export function parseUserProfileInput(body: { positions?: unknown; bio?: unknown }): {
   positions?: string[];
   bio?: string | null;
 } {

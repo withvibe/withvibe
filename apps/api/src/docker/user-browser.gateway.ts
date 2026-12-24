@@ -47,21 +47,12 @@ export class UserBrowserGateway {
     });
   }
 
-  private async handleUpgrade(
-    req: IncomingMessage,
-    socket: Duplex,
-    head: Buffer
-  ): Promise<void> {
+  private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const tag = `[qa-browser-ws] ${req.url}`;
     const parsed = new URL(req.url || "", "http://x");
     const parts = parsed.pathname.split("/").filter(Boolean);
     // Expected: ["api", "qa-browser", "ws", "<envId>"]
-    if (
-      parts.length < 4 ||
-      parts[0] !== "api" ||
-      parts[1] !== "qa-browser" ||
-      parts[2] !== "ws"
-    ) {
+    if (parts.length < 4 || parts[0] !== "api" || parts[1] !== "qa-browser" || parts[2] !== "ws") {
       this.reject(socket, 404, "Not Found");
       return;
     }
@@ -120,24 +111,17 @@ export class UserBrowserGateway {
     });
   }
 
-  private bindSocket(args: {
-    ws: WebSocket;
-    envId: string;
-    userId: string;
-  }): void {
+  private bindSocket(args: { ws: WebSocket; envId: string; userId: string }): void {
     const { ws, envId, userId } = args;
     this.bridge.registerPairing({ envId, userId, socket: ws });
     ws.on("message", (raw) => {
       const text = typeof raw === "string" ? raw : raw.toString("utf-8");
       this.bridge.handleMessage({ envId, userId, socket: ws, raw: text });
     });
-    const teardown = () =>
-      this.bridge.removePairing({ envId, userId, socket: ws });
+    const teardown = () => this.bridge.removePairing({ envId, userId, socket: ws });
     ws.on("close", teardown);
     ws.on("error", (err) => {
-      this.logger.warn(
-        `qa-browser ws error env=${envId} user=${userId}: ${err.message}`
-      );
+      this.logger.warn(`qa-browser ws error env=${envId} user=${userId}: ${err.message}`);
       teardown();
     });
 

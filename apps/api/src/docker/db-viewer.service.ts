@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { ContainerStatus } from "../compute/container-status";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { PrismaService } from "../prisma/prisma.service";
@@ -15,9 +16,7 @@ const exec = promisify(execFile);
 const ADMINER_IMAGE = "adminer:latest";
 const ADMINER_INTERNAL_PORT = 8080;
 
-type StartResult =
-  | { ok: true; containerId: string; port: number }
-  | { ok: false; error: string };
+type StartResult = { ok: true; containerId: string; port: number } | { ok: false; error: string };
 
 @Injectable()
 export class DbViewerService {
@@ -41,21 +40,18 @@ export class DbViewerService {
     });
     if (!env) return { ok: false, error: "Env not found" };
 
-    if (env.containerStatus !== "running") {
+    if (env.containerStatus !== ContainerStatus.Running) {
       return {
         ok: false,
         error: "Env must be running before starting the DB viewer.",
       };
     }
 
-    const dbs = Array.isArray(env.detectedDatabases)
-      ? (env.detectedDatabases as unknown as DetectedDatabase[])
-      : [];
+    const dbs = Array.isArray(env.detectedDatabases) ? (env.detectedDatabases as unknown as DetectedDatabase[]) : [];
     if (dbs.length === 0) {
       return {
         ok: false,
-        error:
-          "No databases detected in this env's compose file — nothing to view.",
+        error: "No databases detected in this env's compose file — nothing to view.",
       };
     }
 
@@ -211,23 +207,14 @@ export class DbViewerService {
       where: { id: envId },
       select: { dbViewerStatus: true },
     });
-    return env?.dbViewerStatus === "running"
-      ? `/api/db-viewer/view/${envId}/`
-      : null;
+    return env?.dbViewerStatus === "running" ? `/api/db-viewer/view/${envId}/` : null;
   }
 
   private async findEnvNetwork(project: string): Promise<string | null> {
     try {
       const { stdout } = await exec(
         "docker",
-        [
-          "network",
-          "ls",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-          "--format",
-          "{{.Name}}",
-        ],
+        ["network", "ls", "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Name}}"],
         { timeout: 10_000 }
       );
       const names = stdout
@@ -246,11 +233,9 @@ export class DbViewerService {
   private async resolvePublishedPort(containerId: string): Promise<number | null> {
     // `docker port <cid> 8080` → "127.0.0.1:54321\n" (possibly multiple lines if bound to 0.0.0.0 + ::).
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["port", containerId, String(ADMINER_INTERNAL_PORT)],
-        { timeout: 10_000 }
-      );
+      const { stdout } = await exec("docker", ["port", containerId, String(ADMINER_INTERNAL_PORT)], {
+        timeout: 10_000,
+      });
       for (const line of stdout.split("\n")) {
         const match = line.match(/:(\d+)$/);
         if (match) return Number(match[1]);
@@ -263,11 +248,7 @@ export class DbViewerService {
 
   private async containerAlive(containerId: string): Promise<boolean> {
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["inspect", "-f", "{{.State.Running}}", containerId],
-        { timeout: 5_000 }
-      );
+      const { stdout } = await exec("docker", ["inspect", "-f", "{{.State.Running}}", containerId], { timeout: 5_000 });
       return stdout.trim() === "true";
     } catch {
       return false;

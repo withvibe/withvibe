@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Get,
-  Req,
-  Res,
-  ServiceUnavailableException,
-  UseGuards,
-} from "@nestjs/common";
+import { Controller, Get, Req, Res, ServiceUnavailableException, UseGuards } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { Request, Response } from "express";
 import { AuthService } from "./auth.service";
@@ -22,8 +15,7 @@ export class GoogleAuthController {
     private readonly demoProvision: DemoProvisionService,
     config: ConfigService
   ) {
-    this.webBaseUrl =
-      config.get<string>("WEB_PUBLIC_URL") || "http://localhost:3000";
+    this.webBaseUrl = config.get<string>("WEB_PUBLIC_URL") || "http://localhost:3000";
   }
 
   /** Kicks off the Google OAuth flow. Passport handles the redirect. */
@@ -40,10 +32,7 @@ export class GoogleAuthController {
     if (!profile?.email) {
       throw new ServiceUnavailableException("Google profile unavailable");
     }
-    const user = await this.auth.findOrCreateGoogleUser(
-      profile.email,
-      profile.name
-    );
+    const user = await this.auth.findOrCreateGoogleUser(profile.email, profile.name);
     // Demo mode: provision the visitor's workspace + aquarium env on first
     // sign-in (idempotent — existing users with a workspace are skipped).
     await this.demoProvision.provisionDemoWorkspace(user.id);

@@ -40,9 +40,7 @@ export class SideChannel<T> {
   }
 }
 
-export type Merged<S, E> =
-  | { kind: "source"; value: S }
-  | { kind: "side"; value: E };
+export type Merged<S, E> = { kind: "source"; value: S } | { kind: "side"; value: E };
 
 /**
  * Yield from `source` and `side` as each produces, ending when `source` is
@@ -53,10 +51,7 @@ export type Merged<S, E> =
  * once they resolve — racing freshly-created promises each turn would drop
  * whichever value lost the race.
  */
-export async function* merge<S, E>(
-  source: AsyncIterable<S>,
-  side: SideChannel<E>
-): AsyncGenerator<Merged<S, E>> {
+export async function* merge<S, E>(source: AsyncIterable<S>, side: SideChannel<E>): AsyncGenerator<Merged<S, E>> {
   const iterator = source[Symbol.asyncIterator]();
   let sourceNext = iterator.next();
   let sideNext = side.next();

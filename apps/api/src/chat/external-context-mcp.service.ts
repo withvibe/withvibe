@@ -1,18 +1,11 @@
 import { Injectable } from "@nestjs/common";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { mkdir, readFile, writeFile, access } from "fs/promises";
 import * as path from "node:path";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { PrismaService } from "../prisma/prisma.service";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 const RENDER_PDF_SHAPE = {
@@ -133,9 +126,7 @@ export class ExternalContextMcpService {
           } catch {
             await writeFile(outputAbs, result.content);
           }
-          self.logger.info(
-            `[external-context-mcp] render_pdf env=${envId} ${input.sourcePath} -> ${input.outputPath}`
-          );
+          self.logger.info(`[external-context-mcp] render_pdf env=${envId} ${input.sourcePath} -> ${input.outputPath}`);
           return {
             content: [
               {
@@ -146,9 +137,7 @@ export class ExternalContextMcpService {
           };
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          self.logger.error(
-            `[external-context-mcp] render_pdf env=${envId} failed: ${msg}`
-          );
+          self.logger.error(`[external-context-mcp] render_pdf env=${envId} failed: ${msg}`);
           return {
             content: [
               {
@@ -169,17 +158,12 @@ export class ExternalContextMcpService {
     };
   }
 
-  createMcpServer(
-    workspaceId: string,
-    envId: string
-  ): McpSdkServerConfigWithInstance {
+  createMcpServer(workspaceId: string, envId: string): McpSdkServerConfigWithInstance {
     const spec = this.describeMcpServer(workspaceId, envId);
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 }

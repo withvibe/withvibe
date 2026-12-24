@@ -10,12 +10,13 @@ import {
   ListObjectsV2Command,
   DeleteObjectsCommand,
 } from "@aws-sdk/client-s3";
+import { StorageMode } from "@withvibe/db";
 import { ensureEnvDir } from "../common/repo-base-dir";
 import { PrismaService } from "../prisma/prisma.service";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 
 type WorkspaceStorage = {
-  storageMode: "LOCAL" | "S3";
+  storageMode: StorageMode;
   storageLocalPath: string | null;
   storageS3Bucket: string | null;
   storageS3Region: string | null;
@@ -54,55 +55,29 @@ export class StorageService {
   // ---------- public API --------------------------------------------------
 
   /** Write a file at any path under the env's storage root. */
-  async writeFile(
-    workspaceId: string,
-    envId: string,
-    relPath: string,
-    body: Buffer | string
-  ): Promise<void> {
+  async writeFile(workspaceId: string, envId: string, relPath: string, body: Buffer | string): Promise<void> {
     await this.write(workspaceId, envId, this.normalizeKey(relPath), body);
   }
 
   /** Read a file at any path under the env's storage root. */
-  async readFile(
-    workspaceId: string,
-    envId: string,
-    relPath: string
-  ): Promise<Buffer> {
+  async readFile(workspaceId: string, envId: string, relPath: string): Promise<Buffer> {
     return this.read(workspaceId, envId, this.normalizeKey(relPath));
   }
 
   /** Delete a single file at any path under the env's storage root. Idempotent. */
-  async deleteFile(
-    workspaceId: string,
-    envId: string,
-    relPath: string
-  ): Promise<void> {
+  async deleteFile(workspaceId: string, envId: string, relPath: string): Promise<void> {
     await this.delete(workspaceId, envId, this.normalizeKey(relPath));
   }
 
-  async writeAsset(
-    workspaceId: string,
-    envId: string,
-    relPath: string,
-    body: Buffer | string
-  ): Promise<void> {
+  async writeAsset(workspaceId: string, envId: string, relPath: string, body: Buffer | string): Promise<void> {
     await this.writeFile(workspaceId, envId, this.assetKey(relPath), body);
   }
 
-  async readAsset(
-    workspaceId: string,
-    envId: string,
-    relPath: string
-  ): Promise<Buffer> {
+  async readAsset(workspaceId: string, envId: string, relPath: string): Promise<Buffer> {
     return this.readFile(workspaceId, envId, this.assetKey(relPath));
   }
 
-  async deleteAsset(
-    workspaceId: string,
-    envId: string,
-    relPath: string
-  ): Promise<void> {
+  async deleteAsset(workspaceId: string, envId: string, relPath: string): Promise<void> {
     await this.deleteFile(workspaceId, envId, this.assetKey(relPath));
   }
 
@@ -113,25 +88,11 @@ export class StorageService {
     relPath: string,
     body: Buffer | string
   ): Promise<void> {
-    await this.writeFile(
-      workspaceId,
-      envId,
-      this.contextKey(attachmentName, relPath),
-      body
-    );
+    await this.writeFile(workspaceId, envId, this.contextKey(attachmentName, relPath), body);
   }
 
-  async deleteContextFile(
-    workspaceId: string,
-    envId: string,
-    attachmentName: string,
-    relPath: string
-  ): Promise<void> {
-    await this.deleteFile(
-      workspaceId,
-      envId,
-      this.contextKey(attachmentName, relPath)
-    );
+  async deleteContextFile(workspaceId: string, envId: string, attachmentName: string, relPath: string): Promise<void> {
+    await this.deleteFile(workspaceId, envId, this.contextKey(attachmentName, relPath));
   }
 
   /**
@@ -151,18 +112,14 @@ export class StorageService {
   }
 
   /** Delete a single file or directory anywhere under `extracontext/`. */
-  async deleteExtraContextEntry(
-    workspaceId: string,
-    envId: string,
-    relPath: string
-  ): Promise<void> {
+  async deleteExtraContextEntry(workspaceId: string, envId: string, relPath: string): Promise<void> {
     const cfg = await this.loadConfig(workspaceId);
     const clean = relPath.replace(/^\/+|\/+$/g, "");
     if (clean.length === 0) {
       throw new Error("Refusing to delete extracontext root");
     }
     const subPath = `extracontext/${clean}`;
-    if (cfg.storageMode === "LOCAL") {
+    if (cfg.storageMode === StorageMode.LOCAL) {
       const base = this.localEnvBase(workspaceId, envId, cfg);
       await fs.rm(path.join(base, subPath), { recursive: true, force: true });
       return;
@@ -179,8 +136,7 @@ export class StorageService {
         })
       )
       .catch(() => {});
-    const dirPrefix =
-      this.s3EnvPrefix(workspaceId, envId, cfg) + `${subPath}/`;
+    const dirPrefix = this.s3EnvPrefix(workspaceId, envId, cfg) + `${subPath}/`;
     let token: string | undefined;
     do {
       const out = await client.send(
@@ -190,9 +146,7 @@ export class StorageService {
           ContinuationToken: token,
         })
       );
-      const keys = (out.Contents ?? [])
-        .map((c) => c.Key)
-        .filter((k): k is string => Boolean(k));
+      const keys = (out.Contents ?? []).map((c) => c.Key).filter((k): k is string => Boolean(k));
       if (keys.length > 0) {
         await client.send(
           new DeleteObjectsCommand({
@@ -206,14 +160,10 @@ export class StorageService {
   }
 
   /** Drop every file under a single context attachment. Idempotent. */
-  async deleteContextAttachment(
-    workspaceId: string,
-    envId: string,
-    attachmentName: string
-  ): Promise<void> {
+  async deleteContextAttachment(workspaceId: string, envId: string, attachmentName: string): Promise<void> {
     const cfg = await this.loadConfig(workspaceId);
     const subPath = `extracontext/${attachmentName}`;
-    if (cfg.storageMode === "LOCAL") {
+    if (cfg.storageMode === StorageMode.LOCAL) {
       const base = this.localEnvBase(workspaceId, envId, cfg);
       await fs.rm(path.join(base, subPath), { recursive: true, force: true });
       return;
@@ -229,9 +179,7 @@ export class StorageService {
           ContinuationToken: token,
         })
       );
-      const keys = (out.Contents ?? [])
-        .map((c) => c.Key)
-        .filter((k): k is string => Boolean(k));
+      const keys = (out.Contents ?? []).map((c) => c.Key).filter((k): k is string => Boolean(k));
       if (keys.length > 0) {
         await client.send(
           new DeleteObjectsCommand({
@@ -244,11 +192,7 @@ export class StorageService {
     } while (token);
   }
 
-  async writeCompose(
-    workspaceId: string,
-    envId: string,
-    content: string
-  ): Promise<void> {
+  async writeCompose(workspaceId: string, envId: string, content: string): Promise<void> {
     await this.writeFile(workspaceId, envId, this.composeKey(envId), content);
   }
 
@@ -264,44 +208,23 @@ export class StorageService {
     relPath: string,
     body: Buffer | string
   ): Promise<void> {
-    await this.writeNamespaced(
-      workspaceId,
-      this.templateNamespace(templateId),
-      this.normalizeKey(relPath),
-      body
-    );
+    await this.writeNamespaced(workspaceId, this.templateNamespace(templateId), this.normalizeKey(relPath), body);
   }
 
-  async deleteTemplateFile(
-    workspaceId: string,
-    templateId: string,
-    relPath: string
-  ): Promise<void> {
-    await this.deleteNamespaced(
-      workspaceId,
-      this.templateNamespace(templateId),
-      this.normalizeKey(relPath)
-    );
+  async deleteTemplateFile(workspaceId: string, templateId: string, relPath: string): Promise<void> {
+    await this.deleteNamespaced(workspaceId, this.templateNamespace(templateId), this.normalizeKey(relPath));
   }
 
   /** Drop every file under a template's storage prefix. Idempotent. */
   async deleteTemplate(workspaceId: string, templateId: string): Promise<void> {
     const cfg = await this.loadConfig(workspaceId);
-    if (cfg.storageMode === "LOCAL") {
-      const base = this.localNamespaceBase(
-        workspaceId,
-        this.templateNamespace(templateId),
-        cfg
-      );
+    if (cfg.storageMode === StorageMode.LOCAL) {
+      const base = this.localNamespaceBase(workspaceId, this.templateNamespace(templateId), cfg);
       await fs.rm(base, { recursive: true, force: true });
       return;
     }
     const client = this.s3Client(workspaceId, cfg);
-    const prefix = this.s3NamespacePrefix(
-      workspaceId,
-      this.templateNamespace(templateId),
-      cfg
-    );
+    const prefix = this.s3NamespacePrefix(workspaceId, this.templateNamespace(templateId), cfg);
     let token: string | undefined;
     do {
       const out = await client.send(
@@ -311,9 +234,7 @@ export class StorageService {
           ContinuationToken: token,
         })
       );
-      const keys = (out.Contents ?? [])
-        .map((c) => c.Key)
-        .filter((k): k is string => Boolean(k));
+      const keys = (out.Contents ?? []).map((c) => c.Key).filter((k): k is string => Boolean(k));
       if (keys.length > 0) {
         await client.send(
           new DeleteObjectsCommand({
@@ -349,7 +270,7 @@ export class StorageService {
     const cfg = await this.loadConfig(workspaceId);
     const envDir = this.envClones.envDir(workspaceId, envId);
 
-    if (cfg.storageMode === "LOCAL") {
+    if (cfg.storageMode === StorageMode.LOCAL) {
       const base = this.localEnvBase(workspaceId, envId, cfg);
       if (path.resolve(base) === path.resolve(envDir)) return;
       await this.copyDirIfExists(base, envDir);
@@ -375,9 +296,7 @@ export class StorageService {
         if (!rel) continue;
         const dest = path.join(envDir, rel);
         await fs.mkdir(path.dirname(dest), { recursive: true });
-        const got = await client.send(
-          new GetObjectCommand({ Bucket: cfg.storageS3Bucket!, Key: obj.Key })
-        );
+        const got = await client.send(new GetObjectCommand({ Bucket: cfg.storageS3Bucket!, Key: obj.Key }));
         const bytes = await got.Body?.transformToByteArray();
         if (bytes) await fs.writeFile(dest, Buffer.from(bytes));
       }
@@ -388,7 +307,7 @@ export class StorageService {
   /** Drop the entire env's durable storage. Idempotent. */
   async deleteEnv(workspaceId: string, envId: string): Promise<void> {
     const cfg = await this.loadConfig(workspaceId);
-    if (cfg.storageMode === "LOCAL") {
+    if (cfg.storageMode === StorageMode.LOCAL) {
       // Always remove it, even when `base` IS the env clone dir. This used to
       // return early and defer to env-clone teardown, which in fact only
       // removed the per-repo clones inside the directory — so in the default
@@ -410,9 +329,7 @@ export class StorageService {
           ContinuationToken: token,
         })
       );
-      const keys = (out.Contents ?? [])
-        .map((c) => c.Key)
-        .filter((k): k is string => Boolean(k));
+      const keys = (out.Contents ?? []).map((c) => c.Key).filter((k): k is string => Boolean(k));
       if (keys.length > 0) {
         await client.send(
           new DeleteObjectsCommand({
@@ -460,38 +377,21 @@ export class StorageService {
     return ws as WorkspaceStorage;
   }
 
-  private localEnvBase(
-    workspaceId: string,
-    envId: string,
-    cfg: WorkspaceStorage
-  ): string {
+  private localEnvBase(workspaceId: string, envId: string, cfg: WorkspaceStorage): string {
     if (cfg.storageLocalPath && cfg.storageLocalPath.trim()) {
       return path.join(cfg.storageLocalPath, workspaceId, envId);
     }
     return this.envClones.envDir(workspaceId, envId);
   }
 
-  private s3EnvPrefix(
-    workspaceId: string,
-    envId: string,
-    cfg: WorkspaceStorage
-  ): string {
-    const root = cfg.storageS3Prefix
-      ? cfg.storageS3Prefix.replace(/^\/+|\/+$/g, "") + "/"
-      : "";
+  private s3EnvPrefix(workspaceId: string, envId: string, cfg: WorkspaceStorage): string {
+    const root = cfg.storageS3Prefix ? cfg.storageS3Prefix.replace(/^\/+|\/+$/g, "") + "/" : "";
     return `${root}${workspaceId}/${envId}/`;
   }
 
   private s3Client(workspaceId: string, cfg: WorkspaceStorage): S3Client {
-    if (
-      !cfg.storageS3Bucket ||
-      !cfg.storageS3Region ||
-      !cfg.storageS3AccessKeyId ||
-      !cfg.storageS3SecretAccessKey
-    ) {
-      throw new Error(
-        `Workspace ${workspaceId} is in S3 mode but credentials are incomplete`
-      );
+    if (!cfg.storageS3Bucket || !cfg.storageS3Region || !cfg.storageS3AccessKeyId || !cfg.storageS3SecretAccessKey) {
+      throw new Error(`Workspace ${workspaceId} is in S3 mode but credentials are incomplete`);
     }
     const cacheKey = `${workspaceId}:${cfg.storageS3Region}:${cfg.storageS3AccessKeyId}`;
     let client = this.s3Clients.get(cacheKey);
@@ -508,22 +408,13 @@ export class StorageService {
     return client;
   }
 
-  private async write(
-    workspaceId: string,
-    envId: string,
-    key: string,
-    body: Buffer | string
-  ): Promise<void> {
+  private async write(workspaceId: string, envId: string, key: string, body: Buffer | string): Promise<void> {
     return this.writeNamespaced(workspaceId, envId, key, body);
   }
 
-  private async read(
-    workspaceId: string,
-    envId: string,
-    key: string
-  ): Promise<Buffer> {
+  private async read(workspaceId: string, envId: string, key: string): Promise<Buffer> {
     const cfg = await this.loadConfig(workspaceId);
-    if (cfg.storageMode === "LOCAL") {
+    if (cfg.storageMode === StorageMode.LOCAL) {
       const base = this.localNamespaceBase(workspaceId, envId, cfg);
       return fs.readFile(path.join(base, key));
     }
@@ -539,11 +430,7 @@ export class StorageService {
     return Buffer.from(bytes);
   }
 
-  private async delete(
-    workspaceId: string,
-    envId: string,
-    key: string
-  ): Promise<void> {
+  private async delete(workspaceId: string, envId: string, key: string): Promise<void> {
     return this.deleteNamespaced(workspaceId, envId, key);
   }
 
@@ -554,7 +441,7 @@ export class StorageService {
     body: Buffer | string
   ): Promise<void> {
     const cfg = await this.loadConfig(workspaceId);
-    if (cfg.storageMode === "LOCAL") {
+    if (cfg.storageMode === StorageMode.LOCAL) {
       const base = this.localNamespaceBase(workspaceId, namespace, cfg);
       const target = path.join(base, key);
       await fs.mkdir(path.dirname(target), { recursive: true });
@@ -571,13 +458,9 @@ export class StorageService {
     );
   }
 
-  private async deleteNamespaced(
-    workspaceId: string,
-    namespace: string,
-    key: string
-  ): Promise<void> {
+  private async deleteNamespaced(workspaceId: string, namespace: string, key: string): Promise<void> {
     const cfg = await this.loadConfig(workspaceId);
-    if (cfg.storageMode === "LOCAL") {
+    if (cfg.storageMode === StorageMode.LOCAL) {
       const base = this.localNamespaceBase(workspaceId, namespace, cfg);
       await fs.rm(path.join(base, key), { force: true });
       return;
@@ -591,11 +474,7 @@ export class StorageService {
     );
   }
 
-  private localNamespaceBase(
-    workspaceId: string,
-    namespace: string,
-    cfg: WorkspaceStorage
-  ): string {
+  private localNamespaceBase(workspaceId: string, namespace: string, cfg: WorkspaceStorage): string {
     if (namespace.startsWith("templates/")) {
       // Templates always live in storageLocalPath (or env-clone base) under a
       // dedicated templates/<templateId> tree — never inside an env clone dir.
@@ -608,14 +487,8 @@ export class StorageService {
     return this.localEnvBase(workspaceId, namespace, cfg);
   }
 
-  private s3NamespacePrefix(
-    workspaceId: string,
-    namespace: string,
-    cfg: WorkspaceStorage
-  ): string {
-    const root = cfg.storageS3Prefix
-      ? cfg.storageS3Prefix.replace(/^\/+|\/+$/g, "") + "/"
-      : "";
+  private s3NamespacePrefix(workspaceId: string, namespace: string, cfg: WorkspaceStorage): string {
+    const root = cfg.storageS3Prefix ? cfg.storageS3Prefix.replace(/^\/+|\/+$/g, "") + "/" : "";
     return `${root}${workspaceId}/${namespace}/`;
   }
 

@@ -16,12 +16,7 @@ import { EnvCloneModule } from "../env-clones/env-clone.module";
  */
 @Module({
   imports: [forwardRef(() => ChatModule), EnvCloneModule],
-  providers: [
-    SlackService,
-    SlackMcpService,
-    SlackEventHandlerService,
-    SlackSocketService,
-  ],
+  providers: [SlackService, SlackMcpService, SlackEventHandlerService, SlackSocketService],
   exports: [SlackService, SlackMcpService, SlackSocketService],
 })
 export class SlackModule {}

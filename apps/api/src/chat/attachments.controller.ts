@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Get,
-  NotFoundException,
-  Param,
-  Res,
-  UseGuards,
-} from "@nestjs/common";
+import { Controller, Get, NotFoundException, Param, Res, UseGuards } from "@nestjs/common";
 import { createReadStream } from "fs";
 import { stat } from "fs/promises";
 import * as path from "path";
@@ -75,10 +68,7 @@ export class AttachmentsController {
     res.setHeader("Content-Type", att.mime || "application/octet-stream");
     res.setHeader("Content-Length", String(size));
     // Inline so images render in <img>; browsers will still let users save.
-    res.setHeader(
-      "Content-Disposition",
-      `inline; filename="${encodeURIComponent(att.originalName)}"`
-    );
+    res.setHeader("Content-Disposition", `inline; filename="${encodeURIComponent(att.originalName)}"`);
     res.setHeader("Cache-Control", "private, max-age=3600");
 
     createReadStream(absPath).pipe(res);

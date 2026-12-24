@@ -1,4 +1,5 @@
 import { Injectable, OnApplicationBootstrap } from "@nestjs/common";
+import { ContainerStatus } from "../compute/container-status";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { PrismaService } from "../prisma/prisma.service";
@@ -48,7 +49,7 @@ export class StartupCleanupService implements OnApplicationBootstrap {
         where: {
           containerStatus: { in: ["starting", "building", "stopping"] },
         },
-        data: { containerStatus: "error", containerError: reason },
+        data: { containerStatus: ContainerStatus.Error, containerError: reason },
       }),
     ]);
 
@@ -66,8 +67,13 @@ export class StartupCleanupService implements OnApplicationBootstrap {
 
   private async reconcileRunningEnvs(): Promise<void> {
     const c = this.prisma.client;
+    // `local` only. A fargate env's containers run in the client's AWS
+    // account, so `docker ps` finds nothing for it and this would flip a
+    // perfectly healthy sandbox to "stopped" — while the ECS task keeps
+    // running and billing, now orphaned because the DB forgot about it.
+    // FargateReaperService reconciles those against ECS instead.
     const runningEnvs = await c.env.findMany({
-      where: { containerStatus: "running" },
+      where: { containerStatus: ContainerStatus.Running, computeTarget: "local" },
       select: { id: true },
     });
     if (runningEnvs.length === 0) return;
@@ -83,20 +89,16 @@ export class StartupCleanupService implements OnApplicationBootstrap {
     // total === 0 (no containers at all) or running === 0 → stopped.
     // 0 < running < total → partial (some services up, some down).
     // running === total → fully up, leave as "running".
-    const dead = results
-      .filter((r) => r.state && r.state.running === 0)
-      .map((r) => r.id);
+    const dead = results.filter((r) => r.state && r.state.running === 0).map((r) => r.id);
     const partial = results
-      .filter(
-        (r) => r.state && r.state.running > 0 && r.state.running < r.state.total
-      )
+      .filter((r) => r.state && r.state.running > 0 && r.state.running < r.state.total)
       .map((r) => r.id);
     const unknown = results.filter((r) => r.state === null).length;
 
     if (dead.length > 0) {
       await c.env.updateMany({
         where: { id: { in: dead } },
-        data: { containerStatus: "stopped", containerPorts: {} },
+        data: { containerStatus: ContainerStatus.Stopped, containerPorts: {} },
       });
       this.logger.warn(
         `Startup cleanup: flipped ${dead.length} env(s) from running → stopped (no live container found)`
@@ -112,45 +114,51 @@ export class StartupCleanupService implements OnApplicationBootstrap {
       );
     }
     if (unknown > 0) {
-      this.logger.warn(
-        `Startup cleanup: could not verify ${unknown} env(s) (docker unreachable); left as-is`
-      );
+      this.logger.warn(`Startup cleanup: could not verify ${unknown} env(s) (docker unreachable); left as-is`);
     }
   }
 
   // null = docker call failed (don't touch DB). Otherwise counts of how many
   // of the project's containers are running vs how many exist at all. Mirrors
   // finalizeAfterUp's definition that every compose service should be running.
-  private async composeProjectState(
-    envId: string
-  ): Promise<{ running: number; total: number } | null> {
+  private async composeProjectState(envId: string): Promise<{ running: number; total: number } | null> {
     const project = composeProjectName(envId);
     try {
+      // `{{.State}}\t{{.Status}}`: State alone cannot tell a container that
+      // FINISHED from one that DIED — both read `exited`. Status carries the
+      // exit code ("Exited (0) 2 minutes ago").
       const { stdout } = await exec(
         "docker",
-        [
-          "ps",
-          "-a",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-          "--format",
-          "{{.State}}",
-        ],
+        ["ps", "-a", "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.State}}\t{{.Status}}"],
         { timeout: 10_000 }
       );
-      const states = stdout
+      const rows = stdout
         .split("\n")
-        .map((s) => s.trim())
-        .filter(Boolean);
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [state, status = ""] = line.split("\t");
+          return { state, status };
+        });
+
+      // A one-shot container that exited 0 did its job — it must not drag the
+      // env into "partial".
+      //
+      // This is the same mistake as the one fixed in DockerService: an env
+      // whose compose has an init step (seed a volume, run a migration — the
+      // `service_completed_successfully` pattern) has one container
+      // permanently `exited` by design. Counting it as "not running" meant
+      // `running < total` forever, so every API restart flipped every such env
+      // from `running` to `partial` while all 14 real services were healthy.
+      const completed = rows.filter((r) => r.state === "exited" && /Exited \(0\)/.test(r.status));
+      const relevant = rows.filter((r) => !completed.includes(r));
+
       return {
-        running: states.filter((s) => s === "running").length,
-        total: states.length,
+        running: relevant.filter((r) => r.state === "running").length,
+        total: relevant.length,
       };
     } catch (err) {
-      this.logger.debug(
-        { envId, err: (err as Error).message },
-        "docker ps failed during reconcile"
-      );
+      this.logger.debug({ envId, err: (err as Error).message }, "docker ps failed during reconcile");
       return null;
     }
   }

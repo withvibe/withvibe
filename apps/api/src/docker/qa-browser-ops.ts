@@ -23,17 +23,9 @@ export interface BrowserOps {
   click(args: { selector: string; timeoutMs?: number }): Promise<{
     url: string;
   }>;
-  fill(args: {
-    selector: string;
-    value: string;
-    timeoutMs?: number;
-  }): Promise<void>;
+  fill(args: { selector: string; value: string; timeoutMs?: number }): Promise<void>;
   press(args: { selector: string; key: string }): Promise<void>;
-  waitFor(args: {
-    selector: string;
-    state?: WaitState;
-    timeoutMs?: number;
-  }): Promise<void>;
+  waitFor(args: { selector: string; state?: WaitState; timeoutMs?: number }): Promise<void>;
   snapshot(): Promise<{ url: string; title: string; ariaTreeYaml: string }>;
   screenshot(args: { fullPage?: boolean }): Promise<{ pngBase64: string }>;
   setViewport(args: { width: number; height: number }): Promise<void>;

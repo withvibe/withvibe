@@ -50,21 +50,12 @@ export class QaViewGateway {
     });
   }
 
-  private async handleUpgrade(
-    req: IncomingMessage,
-    socket: Duplex,
-    head: Buffer
-  ): Promise<void> {
+  private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const tag = `[qa-view-ws] ${req.url}`;
     const parsed = new URL(req.url || "", "http://x");
     const parts = parsed.pathname.split("/").filter(Boolean);
     // Expected: ["api", "qa-browser", "view-ws", "<envId>"]
-    if (
-      parts.length < 4 ||
-      parts[0] !== "api" ||
-      parts[1] !== "qa-browser" ||
-      parts[2] !== "view-ws"
-    ) {
+    if (parts.length < 4 || parts[0] !== "api" || parts[1] !== "qa-browser" || parts[2] !== "view-ws") {
       this.reject(socket, 404, "Not Found");
       return;
     }
@@ -84,6 +75,9 @@ export class QaViewGateway {
       }) as BridgeJwtPayload;
       userId = payload.userId;
     } catch {
+      // Expired or forged. Worth a line: an expired token is indistinguishable
+      // from a dead sidecar in the viewer, which just says "connection lost".
+      this.logger.warn(`${tag} — token rejected`);
       this.reject(socket, 401, "Unauthorized");
       return;
     }
@@ -106,17 +100,23 @@ export class QaViewGateway {
       },
     });
     if (!member) {
+      this.logger.warn(`${envId}: user ${userId} is not a member of ${env.workspaceId}`);
       this.reject(socket, 403, "Not a member of this workspace");
       return;
     }
 
     const target = await this.sidecar.getNoVncTarget(envId);
     if (!target) {
+      // The common cause is a stale container id in the env row: the sidecar
+      // was replaced and nothing told the viewer, so it retries against a
+      // container that no longer exists.
+      this.logger.warn(`${envId}: no noVNC target — sidecar not resolvable`);
       this.reject(socket, 409, "QA browser is not running for this env");
       return;
     }
 
     this.wss.handleUpgrade(req, socket, head, (ws) => {
+      this.logger.info(`${envId}: viewer attached to ${target}`);
       this.relay(ws, target, envId);
     });
   }

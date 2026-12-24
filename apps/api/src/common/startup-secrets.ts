@@ -44,9 +44,7 @@ const PLACEHOLDER_MARKERS = [
 
 const MIN_SECRET_LEN = 32;
 
-function classifySecret(
-  value: string | undefined
-): { weak: true; reason: string } | { weak: false } {
+function classifySecret(value: string | undefined): { weak: true; reason: string } | { weak: false } {
   if (!value || !value.trim()) return { weak: true, reason: "is empty or unset" };
   const s = value.trim();
   if (s.length < MIN_SECRET_LEN)
@@ -55,8 +53,7 @@ function classifySecret(
       reason: `is too short (${s.length} chars; need ≥ ${MIN_SECRET_LEN})`,
     };
   const lower = s.toLowerCase();
-  if (KNOWN_PLACEHOLDERS.includes(lower))
-    return { weak: true, reason: "is a known example/placeholder value" };
+  if (KNOWN_PLACEHOLDERS.includes(lower)) return { weak: true, reason: "is a known example/placeholder value" };
   const compact = lower.replace(/[^a-z0-9]/g, "");
   if (PLACEHOLDER_MARKERS.some((m) => compact.includes(m)))
     return { weak: true, reason: "looks like a placeholder, not a real secret" };
@@ -112,10 +109,7 @@ type BootLogger = {
  * In production, a fatal problem exits the process (fail closed). Outside
  * production it is logged loudly but allowed.
  */
-export function assertSecretsAtBoot(
-  env: NodeJS.ProcessEnv = process.env,
-  logger: BootLogger = console
-): void {
+export function assertSecretsAtBoot(env: NodeJS.ProcessEnv = process.env, logger: BootLogger = console): void {
   const isProd = env.NODE_ENV === "production";
   const { fatal, warnings } = evaluateSecretConfig(env);
 
@@ -127,8 +121,7 @@ export function assertSecretsAtBoot(
   if (isProd) {
     (logger.fatal ?? logger.error).call(
       logger,
-      `[security] Refusing to start — insecure secret configuration in ` +
-        `production:\n${banner}`
+      `[security] Refusing to start — insecure secret configuration in ` + `production:\n${banner}`
     );
     process.exit(1);
   }

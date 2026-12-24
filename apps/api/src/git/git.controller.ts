@@ -1,17 +1,22 @@
-import {
-  Body,
-  Controller,
-  ForbiddenException,
-  Get,
-  Param,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, ForbiddenException, Get, Param, Post, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { DemoModeService } from "../common/demo-mode.service";
 import { GitService } from "./git.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import {
+  commitAllSchema,
+  commitSchema,
+  createPullRequestSchema,
+  pullSchema,
+  recoverSchema,
+  type CommitAllDto,
+  type CommitDto,
+  type CreatePullRequestDto,
+  type PullDto,
+  type RecoverDto,
+} from "./dto/git.dto";
 
 @Controller("workspaces/:workspaceId/envs/:envId/git")
 @UseGuards(JwtAuthGuard)
@@ -30,18 +35,12 @@ export class GitController {
    */
   private assertNotDemo(): void {
     if (this.demo.enabled) {
-      throw new ForbiddenException(
-        "Committing and pushing are disabled in the demo"
-      );
+      throw new ForbiddenException("Committing and pushing are disabled in the demo");
     }
   }
 
   @Get("summary")
-  summary(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  summary(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     return this.git.envSummary(user.id, workspaceId, envId);
   }
 
@@ -81,17 +80,10 @@ export class GitController {
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
     @Param("envRepoId") envRepoId: string,
-    @Body() body: { message?: string; paths?: string[] }
+    @Body(new ZodValidationPipe(commitSchema)) dto: CommitDto
   ) {
     this.assertNotDemo();
-    return this.git.commit(
-      user.id,
-      workspaceId,
-      envId,
-      envRepoId,
-      body?.message ?? "",
-      Array.isArray(body?.paths) ? body.paths : undefined
-    );
+    return this.git.commit(user.id, workspaceId, envId, envRepoId, dto.message, dto.paths);
   }
 
   @Post("repos/:envRepoId/push")
@@ -122,16 +114,10 @@ export class GitController {
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
     @Param("envRepoId") envRepoId: string,
-    @Body() body: { title?: string; body?: string }
+    @Body(new ZodValidationPipe(createPullRequestSchema)) dto: CreatePullRequestDto
   ) {
     this.assertNotDemo();
-    return this.git.createPullRequest(
-      user.id,
-      workspaceId,
-      envId,
-      envRepoId,
-      body || {}
-    );
+    return this.git.createPullRequest(user.id, workspaceId, envId, envRepoId, dto);
   }
 
   @Post("repos/:envRepoId/suggest-message")
@@ -141,12 +127,7 @@ export class GitController {
     @Param("envId") envId: string,
     @Param("envRepoId") envRepoId: string
   ) {
-    return this.git.suggestCommitMessage(
-      user.id,
-      workspaceId,
-      envId,
-      envRepoId
-    );
+    return this.git.suggestCommitMessage(user.id, workspaceId, envId, envRepoId);
   }
 
   @Post("all/commit")
@@ -154,23 +135,14 @@ export class GitController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { message?: string }
+    @Body(new ZodValidationPipe(commitAllSchema)) dto: CommitAllDto
   ) {
     this.assertNotDemo();
-    return this.git.commitAll(
-      user.id,
-      workspaceId,
-      envId,
-      body?.message ?? ""
-    );
+    return this.git.commitAll(user.id, workspaceId, envId, dto.message);
   }
 
   @Post("all/push")
-  pushAll(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  pushAll(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     this.assertNotDemo();
     return this.git.pushAll(user.id, workspaceId, envId);
   }
@@ -181,9 +153,9 @@ export class GitController {
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
     @Param("envRepoId") envRepoId: string,
-    @Body() body: { mode?: "auto-stash" | "discard"; confirmDiscard?: boolean }
+    @Body(new ZodValidationPipe(pullSchema)) dto: PullDto
   ) {
-    return this.git.pull(user.id, workspaceId, envId, envRepoId, body || {});
+    return this.git.pull(user.id, workspaceId, envId, envRepoId, dto);
   }
 
   @Post("all/pull")
@@ -191,9 +163,9 @@ export class GitController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { mode?: "auto-stash" | "discard"; confirmDiscard?: boolean }
+    @Body(new ZodValidationPipe(pullSchema)) dto: PullDto
   ) {
-    return this.git.pullAll(user.id, workspaceId, envId, body || {});
+    return this.git.pullAll(user.id, workspaceId, envId, dto);
   }
 
   @Post("repos/:envRepoId/recover")
@@ -202,14 +174,8 @@ export class GitController {
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
     @Param("envRepoId") envRepoId: string,
-    @Body() body: { backupRef?: string }
+    @Body(new ZodValidationPipe(recoverSchema)) dto: RecoverDto
   ) {
-    return this.git.recoverFromBackup(
-      user.id,
-      workspaceId,
-      envId,
-      envRepoId,
-      body?.backupRef ?? ""
-    );
+    return this.git.recoverFromBackup(user.id, workspaceId, envId, envRepoId, dto.backupRef);
   }
 }

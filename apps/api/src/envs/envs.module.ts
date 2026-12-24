@@ -1,6 +1,9 @@
 import { Module } from "@nestjs/common";
 import { EnvsController } from "./envs.controller";
 import { EnvsService } from "./envs.service";
+import { EnvCreationService } from "./env-creation.service";
+import { EnvQueryService } from "./env-query.service";
+import { EnvExportService } from "./env-export.service";
 import { EnvAssetsController } from "./env-assets.controller";
 import { EnvAssetsService } from "./env-assets.service";
 import { EnvContextController } from "./env-context.controller";
@@ -12,13 +15,8 @@ import { ChatModule } from "../chat/chat.module";
 
 @Module({
   imports: [TemplatesModule, RunnerModule, ChatModule],
-  controllers: [
-    EnvsController,
-    EnvAssetsController,
-    EnvContextController,
-    LocalEnvBundleController,
-  ],
-  providers: [EnvsService, EnvAssetsService, EnvContextService],
+  controllers: [EnvsController, EnvAssetsController, EnvContextController, LocalEnvBundleController],
+  providers: [EnvsService, EnvCreationService, EnvQueryService, EnvExportService, EnvAssetsService, EnvContextService],
   exports: [EnvsService, EnvAssetsService, EnvContextService],
 })
 export class EnvsModule {}

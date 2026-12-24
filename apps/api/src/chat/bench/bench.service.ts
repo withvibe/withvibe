@@ -5,13 +5,7 @@ import { PrismaService } from "../../prisma/prisma.service";
 import { ChatContextService } from "../chat-context.service";
 import { ChatStreamService } from "../chat-stream.service";
 import { runCcDirect } from "./cc-direct-runner";
-import type {
-  BenchEngine,
-  BenchEngineRun,
-  BenchReport,
-  BenchScenario,
-  BenchTurnMetrics,
-} from "./bench.types";
+import type { BenchEngine, BenchEngineRun, BenchReport, BenchScenario, BenchTurnMetrics } from "./bench.types";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 /**
@@ -52,9 +46,7 @@ export class BenchService {
     for (let i = 0; i < iterations; i++) {
       const order = i % 2 === 0 ? engines : [...engines].reverse();
       for (const engine of order) {
-        this.logger.info(
-          `[bench] iteration ${i + 1}/${iterations} engine=${engine} scenario="${scenario.name}"`
-        );
+        this.logger.info(`[bench] iteration ${i + 1}/${iterations} engine=${engine} scenario="${scenario.name}"`);
         const run = await this.runOne(scenario, engine, i + 1);
         runs.push(run);
       }
@@ -74,10 +66,7 @@ export class BenchService {
   }
 
   /** Persist a report to disk + return the absolute path written. */
-  async writeReport(
-    report: BenchReport,
-    outDir: string = BenchService.DEFAULT_OUT_DIR
-  ): Promise<string> {
+  async writeReport(report: BenchReport, outDir: string = BenchService.DEFAULT_OUT_DIR): Promise<string> {
     const stamp = report.startedAt.replace(/[:.]/g, "-");
     const safeName = report.scenario.replace(/[^a-z0-9_-]+/gi, "_");
     const fileName = `${stamp}_${safeName}.json`;
@@ -101,14 +90,8 @@ export class BenchService {
     );
     for (const run of report.runs) {
       run.turns.forEach((t) => {
-        const cacheTotal =
-          (t.cacheReadTokens ?? 0) +
-          (t.inputTokens ?? 0) +
-          (t.cacheCreationTokens ?? 0);
-        const hit =
-          cacheTotal === 0
-            ? null
-            : Math.round(((t.cacheReadTokens ?? 0) / cacheTotal) * 100);
+        const cacheTotal = (t.cacheReadTokens ?? 0) + (t.inputTokens ?? 0) + (t.cacheCreationTokens ?? 0);
+        const hit = cacheTotal === 0 ? null : Math.round(((t.cacheReadTokens ?? 0) / cacheTotal) * 100);
         rows.push(
           `| ${run.iteration} | ${run.engine} | ${t.turnIdx} | ${t.totalMs} | ${t.ttftMs ?? "-"} | ${t.harnessOverheadMs ?? "-"} | ${t.inputTokens ?? "-"} | ${t.outputTokens ?? "-"} | ${t.cacheReadTokens ?? "-"} | ${t.cacheCreationTokens ?? "-"} | ${hit ?? "-"} | ${t.totalCostUsd?.toFixed(4) ?? "-"} |`
         );
@@ -116,16 +99,10 @@ export class BenchService {
     }
     rows.push("");
     rows.push("## Run totals");
-    rows.push(
-      "| iter | engine | total ms | sum input | sum output | sum cache rd | hit% | $ |"
-    );
-    rows.push(
-      "|------|--------|---------:|----------:|-----------:|-------------:|-----:|--:|"
-    );
+    rows.push("| iter | engine | total ms | sum input | sum output | sum cache rd | hit% | $ |");
+    rows.push("|------|--------|---------:|----------:|-----------:|-------------:|-----:|--:|");
     for (const run of report.runs) {
-      const hit = run.cacheHitRatio === null
-        ? "-"
-        : `${Math.round(run.cacheHitRatio * 100)}`;
+      const hit = run.cacheHitRatio === null ? "-" : `${Math.round(run.cacheHitRatio * 100)}`;
       rows.push(
         `| ${run.iteration} | ${run.engine} | ${run.totalMs} | ${run.sumInputTokens} | ${run.sumOutputTokens} | ${run.sumCacheReadTokens} | ${hit} | ${run.totalCostUsd.toFixed(4)} |`
       );
@@ -139,11 +116,7 @@ export class BenchService {
    * in any turn are recorded on the turn but do not abort the iteration —
    * downstream comparison can still use the partial data.
    */
-  private async runOne(
-    scenario: BenchScenario,
-    engine: BenchEngine,
-    iteration: number
-  ): Promise<BenchEngineRun> {
+  private async runOne(scenario: BenchScenario, engine: BenchEngine, iteration: number): Promise<BenchEngineRun> {
     // claude_code_direct doesn't touch our DB — it spawns the host CLI on a
     // clean cwd to give us a "no harness, no MCP, no systemAppend" baseline.
     if (engine === "claude_code_direct") {
@@ -180,8 +153,7 @@ export class BenchService {
     const sumCacheReadTokens = sumOf(turns, (t) => t.cacheReadTokens);
     const sumCacheCreationTokens = sumOf(turns, (t) => t.cacheCreationTokens);
     const totalCostUsd = sumOf(turns, (t) => t.totalCostUsd ?? 0);
-    const cacheDenom =
-      sumCacheReadTokens + sumInputTokens + sumCacheCreationTokens;
+    const cacheDenom = sumCacheReadTokens + sumInputTokens + sumCacheCreationTokens;
     const cacheHitRatio = cacheDenom === 0 ? null : sumCacheReadTokens / cacheDenom;
 
     return {
@@ -212,11 +184,7 @@ export class BenchService {
     const receivedAt = Date.now();
     const dispatchAt = Date.now();
     const ctxBuildStartAt = Date.now();
-    const context = await this.context.build(
-      args.envId,
-      args.userId,
-      args.sessionId
-    );
+    const context = await this.context.build(args.envId, args.userId, args.sessionId);
     const ctxBuildDoneAt = Date.now();
 
     // Force the engine under test + ensure debug events are emitted regardless

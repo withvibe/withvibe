@@ -6,6 +6,7 @@ import { WorkspaceKnowledgeService } from "../chat/workspace-knowledge.service";
 import { MemberMemoryService } from "../chat/member-memory.service";
 import { HumanQuestionService } from "../chat/human-question.service";
 import { DockerMcpService } from "../docker/docker-mcp.service";
+import { DbQueryService } from "../docker/db-query.service";
 import { AgentChatService } from "../agents/agent-chat.service";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { SlackMcpService } from "../slack/slack-mcp.service";
@@ -27,15 +28,13 @@ export class McpRegistryService {
     private readonly memberMemory: MemberMemoryService,
     private readonly humanQuestion: HumanQuestionService,
     private readonly dockerMcp: DockerMcpService,
+    private readonly dbQuery: DbQueryService,
     private readonly agentChat: AgentChatService,
     private readonly envClones: EnvCloneService,
     private readonly slackMcp: SlackMcpService
   ) {}
 
-  async describeServer(
-    serverName: string,
-    ctx: McpBridgeCtx
-  ): Promise<McpServerSpec> {
+  async describeServer(serverName: string, ctx: McpBridgeCtx): Promise<McpServerSpec> {
     switch (serverName) {
       case "withvibe-env":
         return this.envKnowledge.describeMcpServer(ctx.envId);
@@ -48,6 +47,9 @@ export class McpRegistryService {
 
       case "withvibe-docker":
         return this.dockerMcp.describeMcpServer(ctx.envId);
+
+      case "withvibe-db":
+        return this.dbQuery.describeMcpServer(ctx.envId);
 
       case "withvibe-slack": {
         const ws = await this.prisma.client.workspace.findUnique({
@@ -66,9 +68,7 @@ export class McpRegistryService {
 
       case "withvibe-agent": {
         if (!ctx.agentId) {
-          throw new ForbiddenException(
-            "withvibe-agent requires an agent-bound session"
-          );
+          throw new ForbiddenException("withvibe-agent requires an agent-bound session");
         }
         const envDir = this.envClones.envDir(ctx.workspaceId, ctx.envId);
         return this.agentChat.describeAgentMcpServer({
@@ -80,9 +80,7 @@ export class McpRegistryService {
 
       case "withvibe-human": {
         if (!ctx.agentId) {
-          throw new ForbiddenException(
-            "withvibe-human requires an agent-bound session"
-          );
+          throw new ForbiddenException("withvibe-human requires an agent-bound session");
         }
         // Derive askedOfUserId + targetDisplayName from current DB state so
         // clone-vs-regular-agent routing matches what ChatContextService
@@ -99,8 +97,7 @@ export class McpRegistryService {
         if (!agent) {
           throw new NotFoundException("Agent not found");
         }
-        const isClone =
-          agent.kind === "member_clone" && !!agent.cloneForUserId;
+        const isClone = agent.kind === "member_clone" && !!agent.cloneForUserId;
         const askedOfUserId = isClone ? agent.cloneForUserId! : ctx.userId;
 
         const members = await this.prisma.client.workspaceMember.findMany({
@@ -117,9 +114,7 @@ export class McpRegistryService {
         }));
         const askedOfMember = members.find((m) => m.userId === askedOfUserId);
         const targetDisplayName = isClone
-          ? agent.cloneForUser?.name ||
-            agent.cloneForUser?.email ||
-            "the clone owner"
+          ? agent.cloneForUser?.name || agent.cloneForUser?.email || "the clone owner"
           : askedOfMember
             ? displayName(
                 {

@@ -47,10 +47,7 @@ export function normalizeContextName(raw: string): string {
 
 export function normalizeContextRelPath(p: string): string {
   const normalized = p.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-  if (
-    normalized.length === 0 ||
-    normalized.length > MAX_ENV_CONTEXT_PATH_LENGTH
-  ) {
+  if (normalized.length === 0 || normalized.length > MAX_ENV_CONTEXT_PATH_LENGTH) {
     throw new BadRequestException(`Invalid context path: "${p}"`);
   }
   const segs = normalized.split("/");

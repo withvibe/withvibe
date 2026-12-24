@@ -35,10 +35,7 @@ async function main() {
   // Disable Nest's logger except for warns + errors so the bench output isn't
   // drowned in startup chatter. Override with `LOG_LEVEL=debug` if needed.
   const app = await NestFactory.createApplicationContext(AppModule, {
-    logger:
-      process.env.LOG_LEVEL === "debug"
-        ? ["debug", "log", "warn", "error", "fatal"]
-        : ["warn", "error", "fatal"],
+    logger: process.env.LOG_LEVEL === "debug" ? ["debug", "log", "warn", "error", "fatal"] : ["warn", "error", "fatal"],
   });
 
   try {

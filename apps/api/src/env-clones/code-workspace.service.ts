@@ -56,10 +56,7 @@ export class CodeWorkspaceService {
       select: { id: true, title: true, workspaceId: true },
     });
     if (!env) return null;
-    return path.join(
-      this.envDir(env.workspaceId, env.id),
-      this.workspaceFileName(env.id, env.title)
-    );
+    return path.join(this.envDir(env.workspaceId, env.id), this.workspaceFileName(env.id, env.title));
   }
 
   /**
@@ -128,10 +125,7 @@ export class CodeWorkspaceService {
         // extracontext/ may not exist yet on a fresh env — fine.
       }
 
-      const workspaceFile = path.join(
-        envDir,
-        this.workspaceFileName(env.id, env.title)
-      );
+      const workspaceFile = path.join(envDir, this.workspaceFileName(env.id, env.title));
       const workspaceContent = {
         folders,
         settings: {
@@ -148,28 +142,18 @@ export class CodeWorkspaceService {
           recommendations: ["anthropic.claude-code"],
         },
       };
-      await writeFile(
-        workspaceFile,
-        JSON.stringify(workspaceContent, null, 2),
-        "utf-8"
-      );
+      await writeFile(workspaceFile, JSON.stringify(workspaceContent, null, 2), "utf-8");
 
       const vscodeDir = path.join(envDir, ".vscode");
       await mkdir(vscodeDir, { recursive: true });
       await writeFile(
         path.join(vscodeDir, "extensions.json"),
-        JSON.stringify(
-          { recommendations: ["anthropic.claude-code"] },
-          null,
-          2
-        ),
+        JSON.stringify({ recommendations: ["anthropic.claude-code"] }, null, 2),
         "utf-8"
       );
     } catch (err) {
       this.logger.warn(
-        `Failed to write VS Code workspace files for env ${envId}: ${
-          err instanceof Error ? err.message : String(err)
-        }`
+        `Failed to write VS Code workspace files for env ${envId}: ${err instanceof Error ? err.message : String(err)}`
       );
     }
   }

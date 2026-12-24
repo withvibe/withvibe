@@ -1,21 +1,13 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  HttpException,
-  NotFoundException,
-  Param,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, HttpException, NotFoundException, Param, Post, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { sidecarActionSchema, type SidecarActionDto } from "./dto/docker.dto";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { PrismaService } from "../prisma/prisma.service";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
+import { SaasModeService } from "../common/saas-mode.service";
 import { CodeServerService } from "./code-server.service";
-
-type Action = "start" | "stop";
 
 @Controller("workspaces/:workspaceId/envs/:envId/code-server")
 @UseGuards(JwtAuthGuard)
@@ -23,7 +15,8 @@ export class CodeServerController {
   constructor(
     private readonly codeServer: CodeServerService,
     private readonly prisma: PrismaService,
-    private readonly access: WorkspaceAccessService
+    private readonly access: WorkspaceAccessService,
+    private readonly saas: SaasModeService
   ) {}
 
   @Post()
@@ -31,19 +24,23 @@ export class CodeServerController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { action?: unknown }
+    @Body(new ZodValidationPipe(sidecarActionSchema)) dto: SidecarActionDto
   ) {
-    await this.assertEnv(user.id, workspaceId, envId);
-    const action = body?.action as Action | undefined;
-    if (!action || !["start", "stop"].includes(action)) {
-      throw new BadRequestException("action must be 'start' or 'stop'");
-    }
+    const env = await this.assertEnv(user.id, workspaceId, envId);
+    const action = dto.action;
 
+    // `stop` stays open in every mode so an already-running sidecar can always
+    // be cleaned up; only starting a new one is gated.
     if (action === "stop") {
       await this.codeServer.stop(envId);
       return { ok: true };
     }
 
+    this.saas.assertHostSidecarAllowed({
+      workspaceId,
+      computeTarget: env.computeTarget,
+      sidecar: "code-server",
+    });
     const result = await this.codeServer.start(envId);
     if (!result.ok) {
       throw new HttpException(result.error, 409);
@@ -57,18 +54,15 @@ export class CodeServerController {
     return { ok: true, port: result.port, url };
   }
 
-  private async assertEnv(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ) {
+  private async assertEnv(userId: string, workspaceId: string, envId: string) {
     await this.access.member(userId, workspaceId);
     const env = await this.prisma.client.env.findUnique({
       where: { id: envId },
-      select: { workspaceId: true, deletedAt: true },
+      select: { workspaceId: true, deletedAt: true, computeTarget: true },
     });
     if (!env || env.workspaceId !== workspaceId || env.deletedAt) {
       throw new NotFoundException("Env not found");
     }
+    return env;
   }
 }

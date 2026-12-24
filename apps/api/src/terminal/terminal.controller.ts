@@ -1,10 +1,4 @@
-import {
-  Controller,
-  HttpCode,
-  HttpStatus,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
+import { Controller, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { CurrentUser } from "../auth/current-user.decorator";
@@ -29,10 +23,7 @@ export class TerminalController {
   @Post("ws-token")
   @HttpCode(HttpStatus.OK)
   issue(@CurrentUser() user: AuthUser) {
-    const token = this.jwt.sign(
-      { userId: user.id, email: user.email },
-      { expiresIn: "60s" }
-    );
+    const token = this.jwt.sign({ userId: user.id, email: user.email }, { expiresIn: "60s" });
     // API_PUBLIC_URL is what the installer actually sets on a domain deploy
     // (= https://<domain>); without it this fell through to localhost:4000
     // and the browser opened the WS against its own machine. The new

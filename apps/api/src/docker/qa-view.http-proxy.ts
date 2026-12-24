@@ -96,16 +96,11 @@ export class QaViewHttpProxy {
   }
 
   /** Resolve the user from the session cookie or a bearer token. */
-  private authUser(
-    req: Request
-  ): { userId: string; email: string } | null {
-    const cookies = (req as Request & { cookies?: Record<string, string> })
-      .cookies;
+  private authUser(req: Request): { userId: string; email: string } | null {
+    const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
     const fromCookie = cookies?.[SESSION_COOKIE_NAME];
     const header = req.headers.authorization;
-    const fromHeader = header?.startsWith("Bearer ")
-      ? header.slice(7)
-      : undefined;
+    const fromHeader = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
     const token = fromCookie || fromHeader;
     if (!token) return null;
     try {
@@ -122,20 +117,13 @@ export class QaViewHttpProxy {
    * proxied core/ tree and points it at our same-origin WS relay, so we
    * never depend on stock vnc.html's autoconnect query-param parsing.
    */
-  private servePage(
-    res: Response,
-    envId: string,
-    authed: { userId: string; email: string }
-  ): void {
+  private servePage(res: Response, envId: string, authed: { userId: string; email: string }): void {
     // Short-lived token for the WS handshake (browsers can't set headers on
     // a WS upgrade). The connection is checked once at handshake; an hour is
     // plenty for a QA session and gets re-minted on every page (re)load.
-    const wsToken = this.jwt.sign(
-      { userId: authed.userId, email: authed.email },
-      { expiresIn: "1h" }
-    );
+    const wsToken = this.jwt.sign({ userId: authed.userId, email: authed.email }, { expiresIn: "1h" });
     const base = `${PREFIX}${encodeURIComponent(envId)}`;
-    const wsUrl = this.viewWsUrl(envId, wsToken);
+    const wsBase = this.viewWsUrl(envId, "");
     const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -155,22 +143,89 @@ export class QaViewHttpProxy {
 <div id="msg">Connecting to QA browser…</div>
 <script type="module">
   import RFB from "${base}/core/rfb.js";
+  const screen = document.getElementById("screen");
   const msg = document.getElementById("msg");
-  let rfb;
-  try {
-    rfb = new RFB(document.getElementById("screen"), ${JSON.stringify(wsUrl)});
+  const envId = ${JSON.stringify(envId)};
+  const wsBase = ${JSON.stringify(wsBase)};
+  // Minted when this page was rendered. Good for the first connect; by the
+  // time a panel that has been open for an hour tries to reconnect, it is
+  // expired — so every attempt mints a fresh one and keeps this as fallback.
+  let wsToken = ${JSON.stringify(wsToken)};
+
+  async function freshToken() {
+    try {
+      const res = await fetch("/api/qa-browser/ws-token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ envId }),
+        credentials: "same-origin",
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      return (json && json.token) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The socket drops for ordinary reasons — the sidecar restarted, the laptop
+  // slept, a proxy idled us out. Printing "connection lost" and stopping left
+  // a dead panel on screen under a header that still said "running", with a
+  // full page reload as the only way back. So: retry, with a ceiling.
+  const MAX_ATTEMPTS = 8;
+  let attempt = 0;
+  let rfb = null;
+
+  function say(text, clickable) {
+    msg.style.display = "flex";
+    msg.textContent = text;
+    msg.style.cursor = clickable ? "pointer" : "default";
+  }
+
+  async function connect() {
+    attempt++;
+    const token = (await freshToken()) || wsToken;
+    wsToken = token;
+    try {
+      rfb = new RFB(screen, wsBase + encodeURIComponent(token));
+    } catch (err) {
+      say("Failed to start viewer: " + ((err && err.message) || err), false);
+      return;
+    }
     rfb.scaleViewport = true;
     rfb.resizeSession = false;
-    rfb.addEventListener("connect", () => { msg.style.display = "none"; });
-    rfb.addEventListener("disconnect", (e) => {
-      msg.style.display = "flex";
-      msg.textContent = e.detail && e.detail.clean
-        ? "QA browser disconnected."
-        : "Connection lost — the QA browser may have stopped.";
+
+    rfb.addEventListener("connect", () => {
+      attempt = 0; // A good connection earns a full budget of retries back.
+      msg.style.display = "none";
     });
-  } catch (err) {
-    msg.textContent = "Failed to start viewer: " + (err && err.message || err);
+
+    rfb.addEventListener("disconnect", (e) => {
+      rfb = null;
+      if (e.detail && e.detail.clean) {
+        say("QA browser disconnected. Click to reconnect.", true);
+        return;
+      }
+      if (attempt >= MAX_ATTEMPTS) {
+        say("Connection lost — the QA browser may have stopped. Click to retry.", true);
+        return;
+      }
+      // 1s, 2s, 4s… capped. Long enough for a sidecar to finish restarting,
+      // short enough that nobody reaches for the reload button first.
+      const wait = Math.min(1000 * Math.pow(2, attempt - 1), 8000);
+      say("Connection lost — reconnecting (" + attempt + "/" + MAX_ATTEMPTS + ")…", false);
+      setTimeout(() => void connect(), wait);
+    });
   }
+
+  msg.addEventListener("click", () => {
+    if (rfb) return;
+    attempt = 0;
+    say("Connecting to QA browser…", false);
+    void connect();
+  });
+
+  void connect();
 </script>
 </body>
 </html>`;
@@ -198,25 +253,17 @@ export class QaViewHttpProxy {
     const u = new URL(apiBase);
     const proto = u.protocol === "https:" ? "wss:" : "ws:";
     return (
-      `${proto}//${u.host}/api/qa-browser/view-ws/` +
-      `${encodeURIComponent(envId)}?token=${encodeURIComponent(token)}`
+      `${proto}//${u.host}/api/qa-browser/view-ws/` + `${encodeURIComponent(envId)}?token=${encodeURIComponent(token)}`
     );
   }
 
-  private async proxyAsset(
-    res: Response,
-    target: string,
-    assetPath: string,
-    query: string | undefined
-  ): Promise<void> {
+  private async proxyAsset(res: Response, target: string, assetPath: string, query: string | undefined): Promise<void> {
     const url = `http://${target}/${assetPath}${query ? `?${query}` : ""}`;
     let upstream: Awaited<ReturnType<typeof fetch>>;
     try {
       upstream = await fetch(url);
     } catch (err) {
-      res
-        .status(502)
-        .send(`noVNC upstream unreachable: ${(err as Error).message}`);
+      res.status(502).send(`noVNC upstream unreachable: ${(err as Error).message}`);
       return;
     }
     res.status(upstream.status);

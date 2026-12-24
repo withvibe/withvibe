@@ -11,6 +11,13 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { CurrentUser } from "../auth/current-user.decorator";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import {
+  confirmCliAuthSchema,
+  initiateCliAuthSchema,
+  type ConfirmCliAuthDto,
+  type InitiateCliAuthDto,
+} from "./dto/cli-auth.dto";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { CliAuthService } from "./cli-auth.service";
@@ -21,11 +28,8 @@ export class CliAuthController {
 
   @Post("initiate")
   @HttpCode(HttpStatus.OK)
-  async initiate(@Body() body: { label?: unknown } | undefined) {
-    const rawLabel =
-      typeof body?.label === "string" ? body.label.trim() : "";
-    const label = rawLabel.length > 0 ? rawLabel.slice(0, 200) : null;
-    return this.cliAuth.initiate(label);
+  async initiate(@Body(new ZodValidationPipe(initiateCliAuthSchema)) dto: InitiateCliAuthDto) {
+    return this.cliAuth.initiate(dto.label ?? null);
   }
 
   @Get("code/:code")
@@ -45,11 +49,9 @@ export class CliAuthController {
   @UseGuards(JwtAuthGuard)
   async confirm(
     @CurrentUser() user: AuthUser,
-    @Body() body: { code?: unknown } | undefined
+    @Body(new ZodValidationPipe(confirmCliAuthSchema)) dto: ConfirmCliAuthDto
   ) {
-    const code = typeof body?.code === "string" ? body.code.trim() : "";
-    if (!code) throw new BadRequestException("code required");
-    await this.cliAuth.confirm(code, user.id);
+    await this.cliAuth.confirm(dto.code, user.id);
     return { ok: true };
   }
 }

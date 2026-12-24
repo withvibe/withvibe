@@ -4,10 +4,7 @@ import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
-import {
-  ActiveRunsService,
-  type WorkspaceRunEvent,
-} from "./active-runs.service";
+import { ActiveRunsService, type WorkspaceRunEvent } from "./active-runs.service";
 
 /**
  * Workspace-level visibility into active agent runs, for:
@@ -27,21 +24,14 @@ export class ActiveRunsController {
 
   /** Snapshot — env IDs that currently have at least one running session. */
   @Get()
-  async list(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string
-  ): Promise<{ envIds: string[] }> {
+  async list(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string): Promise<{ envIds: string[] }> {
     await this.access.member(user.id, workspaceId);
     return { envIds: this.activeRuns.listRunningEnvs(workspaceId) };
   }
 
   /** SSE of run_started / run_ended events for the workspace. */
   @Get("stream")
-  async stream(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Res() res: Response
-  ) {
+  async stream(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Res() res: Response) {
     await this.access.member(user.id, workspaceId);
 
     res.setHeader("Content-Type", "text/event-stream");

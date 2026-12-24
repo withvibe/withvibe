@@ -1,9 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, CircleHelp, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { cn } from "@/lib/utils";
 
 export type AskQuestionOption = {
@@ -49,6 +51,29 @@ export function AskUserQuestionCard({
   const [other, setOther] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+
+  // Bring the card into view when it appears.
+  //
+  // The transcript is virtualized and the live reply renders in the list's
+  // footer, which the chat's stick-to-bottom ResizeObserver does not watch —
+  // so a card that grows the footer can end up below the composer with no
+  // way to reach the buttons. The turn is parked waiting for an answer the
+  // person cannot physically click, which reads as the chat having frozen.
+  //
+  // `block: "end"` because the options and the submit button are at the
+  // bottom; it is what someone needs to see, not the heading.
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (status !== "pending") return;
+    const el = cardRef.current;
+    if (!el) return;
+    // After layout settles — the card is still growing as options render.
+    const timer = setTimeout(
+      () => el.scrollIntoView({ behavior: "smooth", block: "end" }),
+      60
+    );
+    return () => clearTimeout(timer);
+  }, [status]);
 
   const disabled = status !== "pending" || submitting;
 
@@ -115,6 +140,7 @@ export function AskUserQuestionCard({
 
   return (
     <div
+      ref={cardRef}
       className={cn(
         "rounded-md border p-3 space-y-3",
         status === "pending" ? "border-primary/50 bg-primary/5" : "opacity-70"
@@ -143,9 +169,25 @@ export function AskUserQuestionCard({
                   {q.header}
                 </span>
               )}
-              <p className="text-sm font-medium" dir="auto">
-                {q.question}
-              </p>
+              {/* A one-line question stays a plain heading. A plan arrives
+                  as several paragraphs with headings and bullets, and
+                  rendering that into a single <p> collapsed it into a wall of
+                  text — the formatting is how it reads as a proposal rather
+                  than a dump. */}
+              {q.question.includes("\n") ? (
+                <div
+                  dir="auto"
+                  className="prose prose-sm prose-invert max-w-none text-sm [&_h1]:text-base [&_h2]:text-sm [&_h3]:text-sm [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+                >
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {q.question}
+                  </ReactMarkdown>
+                </div>
+              ) : (
+                <p className="text-sm font-medium" dir="auto">
+                  {q.question}
+                </p>
+              )}
             </div>
 
             <div className="grid gap-1.5">

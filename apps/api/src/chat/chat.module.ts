@@ -2,8 +2,11 @@ import { Module, forwardRef } from "@nestjs/common";
 import { McpTokenModule } from "../mcp-bridge/mcp-token.module";
 import { RunnerModule } from "../runner/runner.module";
 import { EnvCloneModule } from "../env-clones/env-clone.module";
+import { GitProxyModule } from "../git-proxy/git-proxy.module";
 import { SlackModule } from "../slack/slack.module";
 import { ChatContextService } from "./chat-context.service";
+import { McpAssemblyService } from "./context/mcp-assembly.service";
+import { ContextBlocksService } from "./context/context-blocks.service";
 import { ChatStreamService } from "./chat-stream.service";
 import { ClaudeCodeEngineService } from "./claude-code-engine.service";
 import { ModelRouterService } from "./model-router.service";
@@ -20,7 +23,13 @@ import { SessionsService } from "./sessions.service";
 import { MessagesService } from "./messages.service";
 import { ActiveRunsService } from "./active-runs.service";
 import { SecurityScanService } from "./security-scan.service";
+import { DelegatedTaskService } from "./delegated-task.service";
+import { WorkflowService } from "./workflow.service";
+import { WorkflowCrudService } from "./workflow-crud.service";
+import { WorkflowController, WorkflowRunsController } from "./workflow.controller";
 import { SessionsController } from "./sessions.controller";
+import { SlashCommandsService } from "./slash-commands.service";
+import { SlashCommandsController } from "./slash-commands.controller";
 import { MessagesController } from "./messages.controller";
 import { SecurityScanController } from "./security-scan.controller";
 import { InboxController } from "./inbox.controller";
@@ -34,10 +43,16 @@ import { BenchController } from "./bench/bench.controller";
     McpTokenModule,
     RunnerModule,
     EnvCloneModule,
+    // Supplies the per-(env, user) git credential the engine stamps onto each
+    // turn, so the agent's git runs as whoever is speaking.
+    GitProxyModule,
     forwardRef(() => SlackModule),
   ],
   controllers: [
+    WorkflowController,
+    WorkflowRunsController,
     SessionsController,
+    SlashCommandsController,
     MessagesController,
     SecurityScanController,
     InboxController,
@@ -48,6 +63,8 @@ import { BenchController } from "./bench/bench.controller";
   ],
   providers: [
     ChatContextService,
+    McpAssemblyService,
+    ContextBlocksService,
     ChatStreamService,
     ClaudeCodeEngineService,
     ModelRouterService,
@@ -59,9 +76,13 @@ import { BenchController } from "./bench/bench.controller";
     MemoryMirrorService,
     ExternalContextMcpService,
     SessionsService,
+    SlashCommandsService,
     MessagesService,
     ActiveRunsService,
     SecurityScanService,
+    DelegatedTaskService,
+    WorkflowService,
+    WorkflowCrudService,
     BenchService,
     PendingQuestionsService,
   ],

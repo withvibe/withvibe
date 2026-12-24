@@ -8,12 +8,7 @@ import { AgentsController, EnvAgentsController } from "./agents.controller";
 @Global()
 @Module({
   controllers: [AgentsController, EnvAgentsController],
-  providers: [
-    AgentsService,
-    AgentChatService,
-    AgentGreetingService,
-    CloneSeedService,
-  ],
+  providers: [AgentsService, AgentChatService, AgentGreetingService, CloneSeedService],
   exports: [AgentsService, AgentChatService, AgentGreetingService],
 })
 export class AgentsModule {}

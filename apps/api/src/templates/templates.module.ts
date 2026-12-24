@@ -9,12 +9,7 @@ import { WorkspacesModule } from "../workspaces/workspaces.module";
 @Module({
   imports: [WorkspacesModule],
   controllers: [TemplatesController],
-  providers: [
-    TemplatesService,
-    TemplateMaterializerService,
-    AgentVariableBinderService,
-    TemplateAssistService,
-  ],
+  providers: [TemplatesService, TemplateMaterializerService, AgentVariableBinderService, TemplateAssistService],
   exports: [TemplatesService, TemplateMaterializerService],
 })
 export class TemplatesModule {}

@@ -58,8 +58,7 @@ function netNames(svc: unknown): string[] {
 function hasTraefikEnable(svc: unknown): boolean {
   if (svc == null || typeof svc !== "object") return false;
   const labels = (svc as Record<string, unknown>).labels;
-  if (Array.isArray(labels))
-    return labels.some((l) => String(l).replace(/\s+/g, "") === "traefik.enable=true");
+  if (Array.isArray(labels)) return labels.some((l) => String(l).replace(/\s+/g, "") === "traefik.enable=true");
   if (labels && typeof labels === "object")
     return String((labels as Record<string, unknown>)["traefik.enable"]) === "true";
   return false;
@@ -73,9 +72,7 @@ function expect(name: string, cond: boolean, detail = "") {
 function main() {
   // ---- 1. ports ⇒ exposed; bare db ⇒ internal-only -------------------
   {
-    const r = rewrite(
-      `services:\n  web:\n    image: x\n    ports: ["3000:3000"]\n  db:\n    image: postgres\n`
-    );
+    const r = rewrite(`services:\n  web:\n    image: x\n    ports: ["3000:3000"]\n  db:\n    image: postgres\n`);
     const m = parseYaml(r.composeYaml);
     const web = m.services.web;
     const db = m.services.db;
@@ -90,8 +87,7 @@ function main() {
     // Traefik to. A mismatch here = unreachable env after Phase 2.
     expect(
       "traefik.docker.network label == the per-env proxy net",
-      Array.isArray(web.labels) &&
-        web.labels.includes(`traefik.docker.network=${PROXY}`),
+      Array.isArray(web.labels) && web.labels.includes(`traefik.docker.network=${PROXY}`),
       `web labels=${JSON.stringify(web.labels)}`
     );
     expect(
@@ -135,10 +131,7 @@ function main() {
       `services:\n  internalapi:\n    image: x\n    ports: ["8080:8080"]\n    x-expose: false\n    networks: [proxy, internal]\nnetworks:\n  proxy:\n    external: true\n  internal:\n`
     );
     const svc = parseYaml(r.composeYaml).services.internalapi;
-    expect(
-      "x-expose:false ⇒ not exposed",
-      !r.exposedServices.includes("internalapi")
-    );
+    expect("x-expose:false ⇒ not exposed", !r.exposedServices.includes("internalapi"));
     expect(
       "x-expose:false ⇒ proxy stripped, no traefik label",
       !netNames(svc).includes(PROXY) && !hasTraefikEnable(svc),
@@ -148,14 +141,9 @@ function main() {
 
   // ---- 5. top-level networks block declared --------------------------
   {
-    const r = rewrite(
-      `services:\n  web:\n    image: x\n    ports: ["3000:3000"]\n`
-    );
+    const r = rewrite(`services:\n  web:\n    image: x\n    ports: ["3000:3000"]\n`);
     const m = parseYaml(r.composeYaml);
-    expect(
-      "top-level proxy network declared external",
-      !!m.networks?.proxy && m.networks.proxy.external === true
-    );
+    expect("top-level proxy network declared external", !!m.networks?.proxy && m.networks.proxy.external === true);
     expect("top-level internal network declared", "internal" in (m.networks ?? {}));
   }
 
@@ -184,14 +172,8 @@ function main() {
       JSON.stringify(got) === JSON.stringify(["api", "app", "worker"]),
       `got ${JSON.stringify(got)}`
     );
-    expect(
-      "readSharedServices: no services key ⇒ []",
-      readSharedServices("version: '3'\n").length === 0
-    );
-    expect(
-      "readSharedServices: malformed yaml ⇒ [] (no throw)",
-      readSharedServices(":\n  - [").length === 0
-    );
+    expect("readSharedServices: no services key ⇒ []", readSharedServices("version: '3'\n").length === 0);
+    expect("readSharedServices: malformed yaml ⇒ [] (no throw)", readSharedServices(":\n  - [").length === 0);
   }
 
   // ---- 7. Phase 4: x-expose-tcp parse + port injection ---------------
@@ -221,13 +203,7 @@ function main() {
       `got ${JSON.stringify(got)}`
     );
 
-    const injected = injectPublishedPort(
-      `services:\n  db:\n    image: postgres\n`,
-      "db",
-      54329,
-      5432,
-      "10.0.0.5"
-    );
+    const injected = injectPublishedPort(`services:\n  db:\n    image: postgres\n`, "db", 54329, 5432, "10.0.0.5");
     const dbPorts = parseYaml(injected).services.db.ports;
     expect(
       "injectPublishedPort: adds bound host:container mapping",
@@ -245,10 +221,7 @@ function main() {
     const rp = parseYaml(replaced).services.db.ports;
     expect(
       "injectPublishedPort: replaces same-target, keeps others",
-      Array.isArray(rp) &&
-        rp.includes("54330:5432") &&
-        rp.includes("9000:9000") &&
-        !rp.includes("5432:5432"),
+      Array.isArray(rp) && rp.includes("54330:5432") && rp.includes("9000:9000") && !rp.includes("5432:5432"),
       `ports=${JSON.stringify(rp)}`
     );
   }

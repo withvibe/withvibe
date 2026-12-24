@@ -113,10 +113,7 @@ export class CodeTunnelService implements OnModuleDestroy {
 
   // ------ public API -------------------------------------------------------
 
-  async start(
-    userId: string,
-    envId: string
-  ): Promise<StartOk | StartNeedsAuth | StartErr> {
+  async start(userId: string, envId: string): Promise<StartOk | StartNeedsAuth | StartErr> {
     const env = await this.prisma.client.env.findUnique({
       where: { id: envId },
       select: { id: true, title: true, workspaceId: true },
@@ -148,12 +145,7 @@ export class CodeTunnelService implements OnModuleDestroy {
 
     await this.codeWorkspace.writeWorkspaceFiles(envId);
 
-    const sidecar = await this.ensureSidecar(
-      userId,
-      volumeName,
-      containerName,
-      tunnelName
-    );
+    const sidecar = await this.ensureSidecar(userId, volumeName, containerName, tunnelName);
     if (!sidecar.ok) return sidecar;
 
     // Connect the user's sidecar to this env's compose network so the
@@ -173,12 +165,7 @@ export class CodeTunnelService implements OnModuleDestroy {
       status: "running",
       tunnelName,
       vscodeUri: this.vscodeUri(tunnelName, env.workspaceId, env.id, env.title),
-      vscodeDevUrl: this.vscodeDevUrl(
-        tunnelName,
-        env.workspaceId,
-        env.id,
-        env.title
-      ),
+      vscodeDevUrl: this.vscodeDevUrl(tunnelName, env.workspaceId, env.id, env.title),
     };
   }
 
@@ -214,13 +201,7 @@ export class CodeTunnelService implements OnModuleDestroy {
     try {
       const { stdout } = await exec(
         "docker",
-        [
-          "network",
-          "inspect",
-          network,
-          "-f",
-          "{{range $k, $v := .Containers}}{{$v.Name}}\n{{end}}",
-        ],
+        ["network", "inspect", network, "-f", "{{range $k, $v := .Containers}}{{$v.Name}}\n{{end}}"],
         { timeout: 10_000 }
       );
       names = stdout
@@ -241,9 +222,7 @@ export class CodeTunnelService implements OnModuleDestroy {
     pendingLoginCode?: string;
   }> {
     const volumeName = this.userVolumeName(userId);
-    const authed = (await this.volumeExists(volumeName))
-      ? await this.checkAuth(userId, volumeName)
-      : false;
+    const authed = (await this.volumeExists(volumeName)) ? await this.checkAuth(userId, volumeName) : false;
 
     // Auto-evict cached pending-login entry once auth has actually landed,
     // OR if the login container has exited (success or failure). Without
@@ -293,13 +272,9 @@ export class CodeTunnelService implements OnModuleDestroy {
         "--cli-data-dir",
         CLI_DATA_DIR,
       ]).catch(() => {});
-      await this.runOneShot(userId, volumeName, [
-        "tunnel",
-        "user",
-        "logout",
-        "--cli-data-dir",
-        CLI_DATA_DIR,
-      ]).catch(() => {});
+      await this.runOneShot(userId, volumeName, ["tunnel", "user", "logout", "--cli-data-dir", CLI_DATA_DIR]).catch(
+        () => {}
+      );
     }
     return { ok: true };
   }
@@ -310,7 +285,10 @@ export class CodeTunnelService implements OnModuleDestroy {
     // Docker container/volume names: lowercase, alphanumeric + dash/underscore.
     // 12 chars of the id is enough collision-resistance with no real risk;
     // we already namespace with `withvibe-tunnel-`.
-    return userId.toLowerCase().replace(/[^a-z0-9]/g, "").slice(-12);
+    return userId
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "")
+      .slice(-12);
   }
 
   private userContainerName(userId: string): string {
@@ -431,10 +409,7 @@ export class CodeTunnelService implements OnModuleDestroy {
   private async beginLogin(
     userId: string,
     volumeName: string
-  ): Promise<
-    | { ok: true; url: string; code: string }
-    | { ok: false; error: string }
-  > {
+  ): Promise<{ ok: true; url: string; code: string } | { ok: false; error: string }> {
     const containerName = this.loginContainerName(userId);
 
     const cached = this.pendingLogins.get(userId);
@@ -503,9 +478,7 @@ export class CodeTunnelService implements OnModuleDestroy {
       };
     }
 
-    this.logger.info(
-      `[tunnel-login ${containerName}] started; tailing logs for device code`
-    );
+    this.logger.info(`[tunnel-login ${containerName}] started; tailing logs for device code`);
     const parsed = await this.parseLoginLogs(containerName);
     if (parsed.ok) {
       this.pendingLogins.set(userId, {
@@ -519,12 +492,8 @@ export class CodeTunnelService implements OnModuleDestroy {
 
     const dump = await this.dumpContainerLogs(containerName);
     await this.removeContainer(containerName);
-    const reason = dump.trim()
-      ? `Login container output:\n${dump.trim()}`
-      : "Login container produced no output";
-    this.logger.warn(
-      `[tunnel-login ${containerName}] ${parsed.reason}. ${reason}`
-    );
+    const reason = dump.trim() ? `Login container output:\n${dump.trim()}` : "Login container produced no output";
+    this.logger.warn(`[tunnel-login ${containerName}] ${parsed.reason}. ${reason}`);
     return {
       ok: false,
       error: `${parsed.reason}. ${reason}`,
@@ -539,10 +508,7 @@ export class CodeTunnelService implements OnModuleDestroy {
    */
   private async reparseExistingLogin(
     containerName: string
-  ): Promise<
-    | { ok: true; url: string; code: string }
-    | { ok: false; reason: string }
-  > {
+  ): Promise<{ ok: true; url: string; code: string } | { ok: false; reason: string }> {
     const dump = await this.dumpContainerLogs(containerName);
     if (!dump.trim()) {
       return { ok: false, reason: "Container has produced no output yet" };
@@ -560,11 +526,7 @@ export class CodeTunnelService implements OnModuleDestroy {
 
   private async dumpContainerLogs(containerId: string): Promise<string> {
     try {
-      const { stdout, stderr } = await exec(
-        "docker",
-        ["logs", containerId],
-        { timeout: 5_000 }
-      );
+      const { stdout, stderr } = await exec("docker", ["logs", containerId], { timeout: 5_000 });
       return [stdout, stderr].filter(Boolean).join("\n");
     } catch {
       return "";
@@ -573,21 +535,14 @@ export class CodeTunnelService implements OnModuleDestroy {
 
   private parseLoginLogs(
     containerName: string
-  ): Promise<
-    | { ok: true; url: string; code: string }
-    | { ok: false; reason: string }
-  > {
+  ): Promise<{ ok: true; url: string; code: string } | { ok: false; reason: string }> {
     return new Promise((resolve) => {
       let resolved = false;
       let urlCaptured: string | null = null;
       let codeCaptured: string | null = null;
       let child: ChildProcess | null = null;
 
-      const settle = (
-        value:
-          | { ok: true; url: string; code: string }
-          | { ok: false; reason: string }
-      ) => {
+      const settle = (value: { ok: true; url: string; code: string } | { ok: false; reason: string }) => {
         if (resolved) return;
         resolved = true;
         if (child) {
@@ -619,16 +574,14 @@ export class CodeTunnelService implements OnModuleDestroy {
       child.on("exit", () =>
         settle({
           ok: false,
-          reason:
-            "Login container exited before printing the device-code URL+code",
+          reason: "Login container exited before printing the device-code URL+code",
         })
       );
       setTimeout(
         () =>
           settle({
             ok: false,
-            reason:
-              "Timed out after 15s waiting for the device-code URL+code from `code tunnel user login`",
+            reason: "Timed out after 15s waiting for the device-code URL+code from `code tunnel user login`",
           }),
         15_000
       );
@@ -639,11 +592,7 @@ export class CodeTunnelService implements OnModuleDestroy {
 
   private async containerAlive(idOrName: string): Promise<boolean> {
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["inspect", "-f", "{{.State.Running}}", idOrName],
-        { timeout: 5_000 }
-      );
+      const { stdout } = await exec("docker", ["inspect", "-f", "{{.State.Running}}", idOrName], { timeout: 5_000 });
       return stdout.trim() === "true";
     } catch {
       return false;
@@ -651,11 +600,9 @@ export class CodeTunnelService implements OnModuleDestroy {
   }
 
   private async removeContainer(idOrName: string): Promise<void> {
-    await exec("docker", ["rm", "-f", idOrName], { timeout: 30_000 }).catch(
-      () => {
-        // already gone
-      }
-    );
+    await exec("docker", ["rm", "-f", idOrName], { timeout: 30_000 }).catch(() => {
+      // already gone
+    });
   }
 
   private async ensureSidecar(
@@ -679,12 +626,7 @@ export class CodeTunnelService implements OnModuleDestroy {
     // `unregister` requires the same machine identity the registration
     // used, which we now have (stable per-user hostname). Silent no-op
     // when there's nothing to unregister, so safe to always run.
-    await this.runOneShot(userId, volumeName, [
-      "tunnel",
-      "unregister",
-      "--cli-data-dir",
-      CLI_DATA_DIR,
-    ]).catch(() => {
+    await this.runOneShot(userId, volumeName, ["tunnel", "unregister", "--cli-data-dir", CLI_DATA_DIR]).catch(() => {
       // unregister failures are non-fatal; if there's nothing to clear,
       // the next `tunnel` call below will succeed; if there's a real
       // conflict, `waitForTunnelReady` will surface the error.
@@ -745,9 +687,7 @@ export class CodeTunnelService implements OnModuleDestroy {
     return { ok: true };
   }
 
-  private waitForTunnelReady(
-    containerName: string
-  ): Promise<{ ok: true } | { ok: false; reason: string }> {
+  private waitForTunnelReady(containerName: string): Promise<{ ok: true } | { ok: false; reason: string }> {
     return new Promise((resolve) => {
       let settled = false;
       let child: ChildProcess | null = null;
@@ -802,14 +742,7 @@ export class CodeTunnelService implements OnModuleDestroy {
     try {
       const { stdout } = await exec(
         "docker",
-        [
-          "network",
-          "ls",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-          "--format",
-          "{{.Name}}",
-        ],
+        ["network", "ls", "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Name}}"],
         { timeout: 10_000 }
       );
       const names = stdout
@@ -825,32 +758,21 @@ export class CodeTunnelService implements OnModuleDestroy {
     }
   }
 
-  private async connectNetwork(
-    network: string,
-    container: string
-  ): Promise<void> {
+  private async connectNetwork(network: string, container: string): Promise<void> {
     try {
       await exec("docker", ["network", "connect", network, container], {
         timeout: 10_000,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (
-        /already exists in network/i.test(msg) ||
-        /endpoint with name .* already exists/i.test(msg)
-      ) {
+      if (/already exists in network/i.test(msg) || /endpoint with name .* already exists/i.test(msg)) {
         return;
       }
-      this.logger.warn(
-        `Failed to connect ${container} to ${network}: ${msg}`
-      );
+      this.logger.warn(`Failed to connect ${container} to ${network}: ${msg}`);
     }
   }
 
-  private async disconnectNetwork(
-    network: string,
-    container: string
-  ): Promise<void> {
+  private async disconnectNetwork(network: string, container: string): Promise<void> {
     await exec("docker", ["network", "disconnect", network, container], {
       timeout: 10_000,
     });
@@ -882,11 +804,9 @@ export class CodeTunnelService implements OnModuleDestroy {
       );
     }
     if (!this.buildInFlight) {
-      this.buildInFlight = this.buildImage(preferred, buildContext).finally(
-        () => {
-          this.buildInFlight = null;
-        }
-      );
+      this.buildInFlight = this.buildImage(preferred, buildContext).finally(() => {
+        this.buildInFlight = null;
+      });
     }
     return this.buildInFlight;
   }
@@ -933,12 +853,8 @@ export class CodeTunnelService implements OnModuleDestroy {
       const child = spawn("docker", args, {
         stdio: ["ignore", "pipe", "pipe"],
       });
-      child.stdout?.on("data", (b: Buffer) =>
-        this.logger.debug(`[tunnel-build ${tag}] ${b.toString().trim()}`)
-      );
-      child.stderr?.on("data", (b: Buffer) =>
-        this.logger.debug(`[tunnel-build ${tag}] ${b.toString().trim()}`)
-      );
+      child.stdout?.on("data", (b: Buffer) => this.logger.debug(`[tunnel-build ${tag}] ${b.toString().trim()}`));
+      child.stderr?.on("data", (b: Buffer) => this.logger.debug(`[tunnel-build ${tag}] ${b.toString().trim()}`));
       // First build downloads the VS Code CLI, Node, the Claude Code
       // extension, and (optionally) extras — give it 10 min on a cold box.
       const timer = setTimeout(
@@ -969,37 +885,15 @@ export class CodeTunnelService implements OnModuleDestroy {
 
   // ------ URIs -------------------------------------------------------------
 
-  private vscodeUri(
-    tunnelName: string,
-    workspaceId: string,
-    envId: string,
-    title: string
-  ): string {
+  private vscodeUri(tunnelName: string, workspaceId: string, envId: string, title: string): string {
     const wsFile = this.codeWorkspace.workspaceFileName(envId, title);
-    const absPath = path.posix.join(
-      WORKSPACE_MOUNT_TARGET,
-      workspaceId,
-      "clones",
-      envId,
-      wsFile
-    );
+    const absPath = path.posix.join(WORKSPACE_MOUNT_TARGET, workspaceId, "clones", envId, wsFile);
     return `vscode://vscode-remote/tunnel+${tunnelName}${absPath}?windowId=_blank`;
   }
 
-  private vscodeDevUrl(
-    tunnelName: string,
-    workspaceId: string,
-    envId: string,
-    title: string
-  ): string {
+  private vscodeDevUrl(tunnelName: string, workspaceId: string, envId: string, title: string): string {
     const wsFile = this.codeWorkspace.workspaceFileName(envId, title);
-    const absPath = path.posix.join(
-      WORKSPACE_MOUNT_TARGET,
-      workspaceId,
-      "clones",
-      envId,
-      wsFile
-    );
+    const absPath = path.posix.join(WORKSPACE_MOUNT_TARGET, workspaceId, "clones", envId, wsFile);
     return `https://vscode.dev/tunnel/${tunnelName}${absPath}`;
   }
 }

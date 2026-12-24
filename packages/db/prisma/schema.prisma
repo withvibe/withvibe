@@ -23,6 +23,173 @@ enum ChatEngine {
   claude_code
 }
 
+// Where an env's containers actually run. `local` = the host Docker daemon
+// the api drives via DooD (the only behaviour before compute targets existed).
+// `fargate` = an ECS task per env, images pulled from ECR. Each env picks one
+// at creation; the workspace supplies the default.
+enum ComputeTarget {
+  local
+  fargate
+}
+
+// Account ownership is separate from the compute driver. Managed is reserved
+// for the commercial Cloud adapter; the current driver refuses to start it.
+enum FargateDestination {
+  byoc
+  managed
+}
+
+// Durable provider facts, not invoice lines. No cascading relations: task
+// history must survive env/workspace deletion and disconnect/reconnect.
+// Reviewed SQL also enforces stoppedAt >= startedAt (Prisma has no CHECK DSL).
+model ComputeRuntimeObservation {
+  taskArn          String @id
+  envId            String
+  workspaceId      String
+  deploymentId     String
+  destination      FargateDestination
+  region           String
+  clusterArn       String
+  roleArn          String
+  externalId       String
+  cpu              String?
+  memory           String?
+  providerCreatedAt DateTime?
+  pullStartedAt    DateTime?
+  startedAt        DateTime?
+  stoppedAt        DateTime?
+  firstObservedAt  DateTime @default(now())
+  lastObservedAt   DateTime
+  // Provider evidence time; receiving a delayed event does not make it fresh.
+  lastVerifiedAt   DateTime?
+  // Missing provider history is a review case, never an invented stop time.
+  unresolvedSince  DateTime?
+  lastEventVersion Int @default(0)
+
+  @@index([workspaceId, startedAt])
+  @@index([deploymentId, stoppedAt, lastObservedAt])
+}
+
+// Opt-in durable provider request journal. The unique activeEnvId prevents
+// overlapping starts while AWS acceptance is ambiguous; NULL releases the slot.
+model ComputeLaunchIntent {
+  id                String @id
+  generation        Int
+  cancelRequestedAt DateTime?
+  activeEnvId       String? @unique
+  envId             String
+  workspaceId       String
+  deploymentId      String
+  destination       FargateDestination
+  region            String
+  clusterArn        String
+  roleArn           String
+  externalId        String
+  taskDefinitionArn String @unique
+  runInput          Json
+  requestHash       String
+  bridgeCert        String
+  taskArn           String? @unique
+  state             String @default("prepared")
+  attempts          Int @default(0)
+  firstSubmittedAt  DateTime?
+  leaseUntil        DateTime?
+  lastError         String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([deploymentId, state, leaseUntil])
+}
+
+model ComputeEnvLifecycle {
+  envId      String @id
+  generation Int @default(0)
+  desired    String @default("stopped")
+}
+
+// Only a validated minimum event is retained (no container env/overrides).
+model ComputeLifecycleEvent {
+  id           String @id
+  payloadHash  String
+  taskArn      String
+  providerVersion Int
+  payload      Json
+  state        String @default("pending")
+  attempts     Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  lastError    String?
+  receivedAt   DateTime @default(now())
+  processedAt  DateTime?
+
+  @@index([state, nextAttemptAt])
+}
+
+// Commercial Cloud only. No module/endpoint registers or activates admission.
+model CloudComputeBudget {
+  id                    String @id
+  workspaceId           String
+  periodStart           DateTime
+  periodEnd             DateTime
+  currency              String
+  limitMicroMinor       BigInt
+  safetyBufferMicroMinor BigInt
+  reservationDurationMs Int
+  maxUsageAgeMs         Int
+  usageVerifiedAt       DateTime?
+  catalog               Json
+  createdAt             DateTime @default(now())
+
+  @@unique([workspaceId, periodStart])
+}
+
+// Append-only operator approval evidence, separate from payment entitlement.
+model CloudComputeApproval {
+  id String @id
+  workspaceId String
+  fingerprint String
+  policy Json
+  createdAt DateTime @default(now())
+}
+
+// Transport canaries are audit evidence, never ECS runtime/usage facts.
+model ComputeLifecycleTransportProbe {
+  id String @id
+  payloadHash String
+  deploymentId String
+  accountId String
+  region String
+  clusterArn String
+  receivedAt DateTime @default(now())
+}
+
+model CloudComputeReservation {
+  id               String @id
+  workspaceId      String
+  envId            String
+  budgetId         String
+  launchIntentId   String? @unique
+  sizeId           String
+  rateVersion      String
+  currency         String
+  cpu              Int
+  memoryMiB        Int
+  microMinorPerMinute String
+  reservedMicroMinor BigInt
+  settledAt        DateTime?
+  createdAt        DateTime @default(now())
+
+  @@index([workspaceId, settledAt])
+}
+
+// Durable operator signal/outbox; no notification or destructive stop sender.
+model CloudBudgetSignal {
+  id          String @id
+  workspaceId String
+  budgetId    String
+  reason      String
+  createdAt   DateTime @default(now())
+}
+
 enum RoutingMode {
   port
   subdomain
@@ -57,6 +224,18 @@ model User {
   // user → workspace → server ANTHROPIC_API_KEY). Set on the /account page,
   // never in workspace settings. Stored as-is, mirroring Workspace.anthropicApiKey.
   anthropicApiKey     String?
+  // Personal GitHub token. Git work in an env authenticates with the token of
+  // whoever is doing it, not with a shared workspace one, so a push is the
+  // person's own push: their access decides what they can reach and their
+  // account is what GitHub records. Resolution is user → workspace, and for
+  // git operations a user without one is refused rather than quietly falling
+  // back to the shared token. Stored as-is, mirroring anthropicApiKey.
+  githubToken         String?
+  // Captured from GitHub when the token is set (GET /user), not typed: the
+  // committer email GitHub attributes to an account is
+  // `<id>+<login>@users.noreply.github.com`, which needs both.
+  githubLogin         String?
+  githubUserId        Int?
   createdAt           DateTime          @default(now())
 
   memberships     WorkspaceMember[]
@@ -125,6 +304,11 @@ model Workspace {
   // with the reply. Workspaces with only the bot token get one-way notify;
   // adding the app token unlocks `slack_ask` end-to-end.
   slackAppToken     String?
+  // Default channel for technical escalation (e.g. "#engineering"). When a
+  // business-tier speaker asks something that needs engineering judgment, the
+  // agent routes it here rather than guessing a channel name. Null = no
+  // channel configured; the agent falls back to asking named teammates.
+  slackEngineeringChannel String?
   allowDirectMerge  Boolean   @default(false)
   debugMode         Boolean   @default(false)
   // When true, refuse any push whose target ref is the env's baseBranch
@@ -137,6 +321,10 @@ model Workspace {
   // router each turn; concrete ids ("claude-opus-4-7", "claude-sonnet-4-6",
   // "claude-haiku-4-5") pin every turn to that model. Envs may override per-env.
   defaultModel      String    @default("auto")
+  // Default compute target for envs created in this workspace. Each env
+  // stores its own resolved value at creation (Env.computeTarget), so
+  // changing this never moves an existing env.
+  defaultComputeTarget ComputeTarget @default(local)
   // Whether Claude Code may run in Bypass Permissions mode (IS_SANDBOX=1)
   // in this workspace's `code tunnel` sessions. The api runs as root, so
   // bypass needs IS_SANDBOX. null = inherit the deployment default (the
@@ -169,6 +357,45 @@ model Workspace {
   envTemplates EnvTemplate[]
   secrets     WorkspaceSecret[]
   slackPendingQuestions SlackPendingQuestion[]
+  awsCompute  AwsComputeConnection?
+  workflows   Workflow[]
+}
+
+// The client AWS account this workspace's `fargate` envs deploy into
+// (SaaS model: the platform runs on the operator's cloud; sandboxes run in
+// the client's). One connection per workspace. The client deploys our
+// CloudFormation template (infra/aws/withvibe-client-compute.cfn.yaml),
+// which creates a cross-account role trusting the platform's AWS principal,
+// gated on `externalId`; the rest of the fields are discovered from the
+// stack's exports at verify time. Credentials are never stored — the api
+// assumes `roleArn` with short-lived STS sessions.
+model AwsComputeConnection {
+  id          String    @id @default(cuid())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  workspaceId String    @unique
+  // Generated by us before the client deploys the stack; baked into the
+  // role's trust policy as the sts:ExternalId condition (confused-deputy guard).
+  externalId  String
+  // Filled by the connect step (user pastes roleArn + region)…
+  roleArn     String?
+  region      String?
+  // …and the rest discovered from the stack's CloudFormation exports.
+  clusterArn           String?
+  subnetIds            String?   // JSON array of public subnet ids
+  securityGroupId      String?
+  logGroupName         String?
+  // EFS filesystem backing persistent env storage (export WithVibe-FileSystemId).
+  // Null for stacks deployed before EFS existed: those envs keep the ephemeral
+  // task volumes they already had rather than failing to start.
+  fileSystemId         String?
+  taskExecutionRoleArn String?
+  taskRoleArn          String?
+  // pending (externalId issued, stack not verified) | ok | error
+  status         String    @default("pending")
+  lastError      String?
+  lastVerifiedAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
 }
 
 enum SlackQStatus {
@@ -347,7 +574,18 @@ model Env {
   serviceUrls      Json?          // subdomain-mode only: { [serviceName]: "https://..." }
   containerError   String?
   lastContainerAt  DateTime?
+  // Last user-initiated use (chat turn, terminal session, lifecycle action).
+  // Drives the Fargate idle reaper; null means "never used since start", in
+  // which case lastContainerAt is the clock.
+  lastActivityAt   DateTime?
   composeFile      String?
+  // EnvSpec this env was built from, when it was authored as a spec. The
+  // compiled result lives in composeFile above; editing the spec recompiles.
+  serviceSpec      Json?
+  // Credentials the compiler generated for managed services, keyed by
+  // service name. Persisted rather than re-derived so recompiling a spec
+  // never changes a password out from under a running database.
+  specSecrets      Json?
   assetFiles       Json?         // [{path, content}] — materialized under envDir alongside the compose
   template         EnvTemplate?  @relation(fields: [templateId], references: [id], onDelete: SetNull)
   templateId       String?
@@ -376,6 +614,25 @@ model Env {
   // Per-(env,user) `code tunnel` lifecycle for the desktop VS Code path
   // lives in CodeTunnelInstance; nothing per-env is stored here.
   chatEngine       ChatEngine     @default(agent_sdk)
+  // Where this env's containers run. Resolved once at creation from the
+  // request or Workspace.defaultComputeTarget and never changed after —
+  // moving a running env between targets would mean re-provisioning it.
+  computeTarget    ComputeTarget  @default(local)
+  // Meaningful only for fargate; existing Fargate envs remain BYOC.
+  fargateDestination FargateDestination @default(byoc)
+  // Selected from the operator-approved catalog; immutable after creation.
+  managedSizeId String?
+  // Operator-only connection snapshot, never supplied by a tenant or returned
+  // in environment API payloads. Retains the original account/EFS on restart.
+  fargateManagedConnection Json?
+  // fargate only: the live ECS task + its public IP (SG-restricted to the
+  // platform), refreshed on start/status; null when stopped or local.
+  fargateTaskArn   String?
+  fargatePublicIp  String?
+  // PEM cert of the env's exec bridge (self-signed per start, generated by
+  // the api, private key handed only to the task). The api pins this when
+  // calling the bridge over the task's public IP. Null when stopped/local.
+  fargateBridgeCert String?
   // Per-env override of the workspace defaultModel. null = inherit workspace.
   // Same value space as Workspace.defaultModel ("auto" | model id).
   modelChoice      String?
@@ -400,6 +657,8 @@ model Env {
   humanQuestions HumanQuestion[]
   pluginPrefs   EnvPluginPreference[]
   pluginInstances PluginInstance[]
+  delegatedTasks DelegatedTask[]
+  workflowRuns WorkflowRun[]
 }
 
 // Per-workspace plugin registry. One row per plugin installed into a given
@@ -507,12 +766,178 @@ model ChatSession {
   title     String?
   claudeSessionId String?
   sdkSessionId    String?
+  // "chat" = a thread a human talks to. "task" = one delegated unit of work
+  // that ends with a report. The distinction decides whether the session
+  // takes human input and where it appears in the sidebar; the old
+  // `if (session.agent) skip` heuristic conflated the two.
+  // How this session works. "build" does the work; "plan" researches and
+  // proposes, changing nothing until approved; "docs" writes documents and
+  // touches no source. One field rather than a flag per mode — two booleans
+  // can disagree, and a session is only ever in one of them.
+  //
+  // Sticky: someone who wants to plan usually wants to plan for more than one
+  // message. Approving a plan returns it to "build".
+  mode      String    @default("build")
+  kind      String    @default("chat")
+  // Who started it: "user" (typed), "delegated" (another agent handed it
+  // over), "button" (a UI action like the security scan), "slack".
+  origin    String    @default("user")
+  // For tasks: the session that delegated this one. Gives the card in the
+  // parent chat a two-way link to the work it started.
+  parentSession   ChatSession?  @relation("SessionDelegation", fields: [parentSessionId], references: [id], onDelete: SetNull)
+  parentSessionId String?
+  childSessions   ChatSession[] @relation("SessionDelegation")
   createdAt DateTime  @default(now())
   messages  Message[]
   humanQuestions HumanQuestion[]
+  delegatedTask      DelegatedTask? @relation("TaskChild")
+  delegatedTasksHere DelegatedTask[] @relation("TaskParent")
 
   @@index([envId, userId, createdAt])
   @@index([envId, agentId, userId])
+  @@index([parentSessionId])
+}
+
+/// A named sequence of agent steps — "pre-PR review" = security, then code
+/// standards, then integration tests.
+///
+/// Deliberately not a general automation engine. No branching, no conditions,
+/// no loops: a straight line of steps where each one sees what the previous
+/// ones reported. That covers the review-pipeline case this exists for, and
+/// everything it leaves out is a thing nobody has asked for yet.
+model Workflow {
+  id          String   @id @default(cuid())
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workspaceId String
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  steps WorkflowStep[]
+  runs  WorkflowRun[]
+
+  @@index([workspaceId, deletedAt])
+}
+
+/// One step: a specialist plus what to tell it.
+///
+/// `agentId` is optional. A step with no agent runs as the env's main agent,
+/// which is what you want for "check the changelog is updated" — real work
+/// that belongs to nobody in particular.
+model WorkflowStep {
+  id         String   @id @default(cuid())
+  workflow   Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowId String
+  /// 0-based. Steps run in this order, one at a time.
+  position   Int
+  /// Short label for the progress card.
+  name       String
+  agent      Agent?   @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  agentId    String?
+  /// Snapshot so a deleted agent leaves a readable history rather than a null.
+  agentSlug  String?
+  /// What this step is asked to do. The step's whole brief.
+  instructions String
+
+  stepRuns WorkflowStepRun[]
+
+  @@unique([workflowId, position])
+}
+
+/// One execution of a workflow against one env.
+model WorkflowRun {
+  id         String   @id @default(cuid())
+  workflow   Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowId String
+  env        Env      @relation(fields: [envId], references: [id], onDelete: Cascade)
+  envId      String
+  /// Who started it, and where the final report is delivered.
+  userId     String
+  /// The chat session that triggered the run. Null when started from a button
+  /// with no session in view — the run still happens, the report just has
+  /// nowhere to land.
+  triggerSessionId String?
+  /// "running" | "done" | "error" | "interrupted"
+  status     String   @default("running")
+  /// Index of the step currently running, or of the one that failed.
+  currentStep Int     @default(0)
+  /// Assembled at the end from every step's report.
+  report     String?
+  createdAt  DateTime @default(now())
+  finishedAt DateTime?
+
+  stepRuns WorkflowStepRun[]
+
+  @@index([envId, createdAt])
+  @@index([workflowId, createdAt])
+}
+
+/// One step of one run. Mirrors DelegatedTask, and for the same reason: the
+/// step IS a delegated task, just one whose completion advances a chain
+/// instead of reporting straight back to a person.
+model WorkflowStepRun {
+  id        String   @id @default(cuid())
+  run       WorkflowRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  runId     String
+  step      WorkflowStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  stepId    String
+  position  Int
+  /// The specialist's session for this step.
+  chatSessionId String? @unique
+  /// "pending" | "running" | "done" | "error" | "skipped"
+  status    String   @default("pending")
+  result    String?
+  startedAt DateTime?
+  finishedAt DateTime?
+
+  @@index([runId, position])
+}
+
+/// One delegated unit of work: a specialist session started by another
+/// agent, whose report is handed back when it finishes.
+///
+/// Deliberately a twin of SlackPendingQuestion — the shape that already
+/// works for "ask, let the turn end, deliver the answer into a later turn".
+/// The SDK's own background subagents cannot do this here: they live inside
+/// the turn's `query()` subprocess and die when it exits.
+///
+/// Status and result live here and NOWHERE else. ChatSession carries
+/// identity (kind/origin/parent); duplicating state across both is a bug
+/// waiting to happen.
+model DelegatedTask {
+  id        String   @id @default(cuid())
+  env       Env      @relation(fields: [envId], references: [id])
+  envId     String
+  // The session that delegated the work, and will receive the report.
+  parentSession   ChatSession @relation("TaskParent", fields: [parentSessionId], references: [id], onDelete: Cascade)
+  parentSessionId String
+  // The specialist's session. One per task — a recycled thread would make
+  // the parent's card point at a slice of a long scroll instead of at a
+  // run with a beginning and an end.
+  childSession    ChatSession @relation("TaskChild", fields: [childSessionId], references: [id], onDelete: Cascade)
+  childSessionId  String      @unique
+  agent     Agent?   @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  agentId   String?
+  /// Snapshot — survives the agent being deleted, which nulls `agentId`.
+  agentSlug String
+  /// The brief the specialist was given. The only context it has.
+  brief     String
+  /// Short label for the card, written by the delegating agent.
+  title     String
+  /// "running" | "done" | "error" | "interrupted"
+  status    String   @default("running")
+  /// The specialist's final report. Null until it finishes.
+  result    String?
+  /// Set once the report has been handed to the parent, so a retry or a
+  /// duplicate run-finished event cannot deliver it twice.
+  deliveredAt DateTime?
+  createdAt DateTime @default(now())
+  finishedAt DateTime?
+
+  @@index([parentSessionId, createdAt])
+  @@index([envId, status])
 }
 
 model Agent {
@@ -544,6 +969,8 @@ model Agent {
   @@unique([workspaceId, slug])
   @@index([workspaceId, pinned, position])
   @@index([cloneForUserId])
+  delegatedTasks DelegatedTask[]
+  workflowSteps WorkflowStep[]
 }
 
 model HumanQuestion {
@@ -593,6 +1020,12 @@ model AgentSkill {
   description  String   // frontmatter `description` — Claude uses this to decide when to invoke
   content      String   // SKILL.md body
   source       String   @default("user") // "user" | "ai_self" | "ai_from_correction" | "seed"
+  // Off means "don't load this into the agent's context", not "gone". Deleting
+  // a `seed` skill outright can't work: the seeder gap-fills missing seed slugs
+  // on every env/workspace touch, so a hard delete comes straight back. Turning
+  // it off keeps the slug present (the seeder sees it and leaves it alone) and
+  // keeps the body around for whoever wants it back.
+  enabled      Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -723,6 +1156,11 @@ model EnvTemplate {
   name        String
   description String?
   composeFile String    // docker-compose.yml with ${VAR} placeholders
+  // EnvSpec (apps/api/src/env-spec/env-spec.ts) when the template is
+  // authored as a service spec rather than raw compose. When set it is the
+  // source of truth and composeFile is compiled from it per env, because
+  // the compilation depends on the env's compute target.
+  serviceSpec Json?
   variables   Json      // TemplateVariable[] — see apps/api/src/templates/template.types.ts
   routingMode       RoutingMode @default(port)
   routingBaseDomain String?     // used when routingMode = subdomain; e.g. "localhost" or "envs.example.com"

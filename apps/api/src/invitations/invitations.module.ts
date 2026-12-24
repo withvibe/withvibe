@@ -1,8 +1,5 @@
 import { Module } from "@nestjs/common";
-import {
-  TokenInvitationsController,
-  WorkspaceInvitationsController,
-} from "./invitations.controller";
+import { TokenInvitationsController, WorkspaceInvitationsController } from "./invitations.controller";
 import { InvitationsService } from "./invitations.service";
 
 @Module({

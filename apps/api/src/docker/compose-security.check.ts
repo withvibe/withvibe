@@ -21,11 +21,7 @@
 import { mkdtemp, mkdir, symlink, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import path from "path";
-import {
-  assertComposeStringSafe,
-  ComposeSecurityError,
-  __internal,
-} from "./compose-security";
+import { assertComposeStringSafe, ComposeSecurityError, __internal } from "./compose-security";
 
 let pass = 0;
 let fail = 0;
@@ -60,12 +56,7 @@ function expectPass(name: string, yaml: string, opts?: Opts) {
   }
 }
 
-async function expectModelReject(
-  name: string,
-  model: unknown,
-  root: string,
-  allowed: string[] = []
-) {
+async function expectModelReject(name: string, model: unknown, root: string, allowed: string[] = []) {
   try {
     await __internal.assertModelSafe(model, root, new Set(allowed));
     bad(name, "expected rejection, but it passed");
@@ -75,12 +66,7 @@ async function expectModelReject(
   }
 }
 
-async function expectModelPass(
-  name: string,
-  model: unknown,
-  root: string,
-  allowed: string[] = []
-) {
+async function expectModelPass(name: string, model: unknown, root: string, allowed: string[] = []) {
   try {
     await __internal.assertModelSafe(model, root, new Set(allowed));
     ok(name);
@@ -100,7 +86,10 @@ async function main() {
   expectReject("network_mode host", `services:\n  a:\n    image: x\n    network_mode: host\n`);
   expectReject("network_mode container", `services:\n  a:\n    image: x\n    network_mode: "container:foo"\n`);
   expectReject("bind root", `services:\n  a:\n    image: x\n    volumes: ["/:/host"]\n`);
-  expectReject("bind docker.sock", `services:\n  a:\n    image: x\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n`);
+  expectReject(
+    "bind docker.sock",
+    `services:\n  a:\n    image: x\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n`
+  );
   expectReject("bind .. escape", `services:\n  a:\n    image: x\n    volumes: ["../../../../etc:/etc"]\n`);
   expectReject("bind /etc", `services:\n  a:\n    image: x\n    volumes:\n      - "/etc:/host-etc"\n`);
   expectReject("seccomp unconfined", `services:\n  a:\n    image: x\n    security_opt: ["seccomp=unconfined"]\n`);
@@ -140,10 +129,7 @@ async function main() {
     `x-evil: &evil\n  privileged: true\nservices:\n  a:\n    image: x\n    <<: *evil\n`
   );
   // Alias-smuggled dangerous volume list.
-  expectReject(
-    "alias-smuggled bind",
-    `x-v: &v\n  - /:/host\nservices:\n  a:\n    image: x\n    volumes: *v\n`
-  );
+  expectReject("alias-smuggled bind", `x-v: &v\n  - /:/host\nservices:\n  a:\n    image: x\n    volumes: *v\n`);
 
   // ---- prewrite: MUST pass --------------------------------------------
   expectPass(
@@ -245,9 +231,7 @@ networks:
       services: {
         a: {
           image: "x",
-          volumes: [
-            { type: "bind", source: path.join(root, "data"), target: "/app" },
-          ],
+          volumes: [{ type: "bind", source: path.join(root, "data"), target: "/app" }],
         },
       },
     },

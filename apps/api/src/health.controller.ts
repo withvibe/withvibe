@@ -1,11 +1,4 @@
-import {
-  Controller,
-  Get,
-  HttpException,
-  HttpStatus,
-  Res,
-  UseGuards,
-} from "@nestjs/common";
+import { Controller, Get, HttpException, HttpStatus, Res, UseGuards } from "@nestjs/common";
 import type { Response } from "express";
 import { JwtAuthGuard } from "./auth/jwt-auth.guard";
 import { CurrentUser } from "./auth/current-user.decorator";

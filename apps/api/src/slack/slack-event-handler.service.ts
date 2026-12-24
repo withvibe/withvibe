@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import { SlackQStatus } from "@withvibe/db";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 import { PrismaService } from "../prisma/prisma.service";
 import { MessagesService } from "../chat/messages.service";
@@ -33,10 +34,7 @@ export class SlackEventHandlerService {
     private readonly messages: MessagesService
   ) {}
 
-  async handleMessageEvent(
-    workspaceId: string,
-    event: SlackMessageEvent
-  ): Promise<void> {
+  async handleMessageEvent(workspaceId: string, event: SlackMessageEvent): Promise<void> {
     // Filter to thread replies only — ignore the bot's own parent message
     // (where thread_ts === ts) and any non-thread chatter in channels the
     // bot happens to see.
@@ -59,7 +57,7 @@ export class SlackEventHandlerService {
       );
       return;
     }
-    if (pending.status !== "pending") return;
+    if (pending.status !== SlackQStatus.pending) return;
 
     const session = await this.prisma.client.chatSession.findUnique({
       where: { id: pending.chatSessionId },
@@ -71,12 +69,10 @@ export class SlackEventHandlerService {
       },
     });
     if (!session) {
-      this.logger.warn(
-        `Slack reply for vanished session ${pending.chatSessionId} — marking cancelled`
-      );
+      this.logger.warn(`Slack reply for vanished session ${pending.chatSessionId} — marking cancelled`);
       await this.prisma.client.slackPendingQuestion.update({
         where: { id: pending.id },
-        data: { status: "cancelled", answeredAt: new Date() },
+        data: { status: SlackQStatus.cancelled, answeredAt: new Date() },
       });
       return;
     }
@@ -97,7 +93,7 @@ export class SlackEventHandlerService {
     await this.prisma.client.slackPendingQuestion.update({
       where: { id: pending.id },
       data: {
-        status: "answered",
+        status: SlackQStatus.answered,
         answer: event.text,
         answeredAt: new Date(),
         answeredBySlackUserId: event.user,
@@ -105,11 +101,8 @@ export class SlackEventHandlerService {
       },
     });
 
-    const senderLabel =
-      senderName ?? sender?.email ?? `Slack user <@${event.user}>`;
-    const targetLabel = pending.askedEmail
-      ? ` (asked of ${pending.askedEmail})`
-      : "";
+    const senderLabel = senderName ?? sender?.email ?? `Slack user <@${event.user}>`;
+    const targetLabel = pending.askedEmail ? ` (asked of ${pending.askedEmail})` : "";
     // The `content` field is what the AGENT sees — full context. The UI
     // HIDES this message entirely from the asker (it would be noise in the
     // chat — the asker only wants the conclusion, like a manager who

@@ -1,15 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 
 export type MemberMemoryRow = {
   slug: string;
@@ -22,11 +15,7 @@ const SAVE_MEMBER_MEMORY_DESCRIPTION =
   "Save a private note about the CURRENT speaker (the human you're talking to right now) — their preferences, expertise, workflow, or personal style. Visible ONLY in this member's sessions across the workspace.\n\nUSE for things like:\n- 'Speaker prefers terse, bullet-pointed answers.'\n- 'Speaker is new to React; explain Next.js concepts from first principles.'\n- 'Speaker owns the payments service.'\n\nDO NOT USE for:\n- Behavior rules about YOU (an agent/clone) → save_skill. Example: 'I always mention security' — that's about how YOU answer, not about the speaker.\n- Facts that apply team-wide → save_workspace_knowledge.\n- Facts tied to one env → save_env_knowledge.\n- Anything the speaker didn't actually disclose to you.";
 
 const SAVE_MEMBER_MEMORY_SHAPE = {
-  title: z
-    .string()
-    .min(3)
-    .max(100)
-    .describe("Short human-readable title, 3-10 words."),
+  title: z.string().min(3).max(100).describe("Short human-readable title, 3-10 words."),
   description: z
     .string()
     .min(10)
@@ -34,12 +23,7 @@ const SAVE_MEMBER_MEMORY_SHAPE = {
     .describe(
       "One-to-two sentence hook describing WHEN this memory is relevant — future assistants use this to decide if it applies."
     ),
-  content: z
-    .string()
-    .min(10)
-    .describe(
-      "Markdown body of the note itself — the actual fact about this speaker."
-    ),
+  content: z.string().min(10).describe("Markdown body of the note itself — the actual fact about this speaker."),
 };
 
 /**
@@ -59,11 +43,7 @@ export class MemberMemoryService {
     });
   }
 
-  async uniqueSlug(
-    userId: string,
-    workspaceId: string,
-    title: string
-  ): Promise<string> {
+  async uniqueSlug(userId: string, workspaceId: string, title: string): Promise<string> {
     const base =
       title
         .toLowerCase()
@@ -128,17 +108,12 @@ export class MemberMemoryService {
    * always writes to the current speaker's memory — AI can't spoof another
    * user.
    */
-  createMcpServer(
-    userId: string,
-    workspaceId: string
-  ): McpSdkServerConfigWithInstance {
+  createMcpServer(userId: string, workspaceId: string): McpSdkServerConfigWithInstance {
     const spec = this.describeMcpServer(userId, workspaceId);
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 }

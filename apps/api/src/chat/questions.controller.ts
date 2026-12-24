@@ -10,13 +10,11 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { answerQuestionSchema, type AnswerQuestionDto } from "./dto/chat.dto";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
-import {
-  PendingQuestionsService,
-  type QuestionAnnotations,
-  type QuestionAnswers,
-} from "./pending-questions.service";
+import { PendingQuestionsService, type QuestionAnnotations, type QuestionAnswers } from "./pending-questions.service";
 
 /**
  * Answers for an in-flight `AskUserQuestion`. The turn that asked is parked
@@ -34,11 +32,7 @@ export class QuestionsController {
    * the answer timeout fires.
    */
   @Get("pending")
-  pending(
-    @CurrentUser() user: AuthUser,
-    @Param("envId") envId: string,
-    @Query("sessionId") sessionId?: string
-  ) {
+  pending(@CurrentUser() user: AuthUser, @Param("envId") envId: string, @Query("sessionId") sessionId?: string) {
     return this.pendingQuestions.listFor({
       envId,
       sessionId: sessionId?.trim() ? sessionId : null,
@@ -51,30 +45,19 @@ export class QuestionsController {
     @CurrentUser() user: AuthUser,
     @Param("envId") envId: string,
     @Param("toolUseId") toolUseId: string,
-    @Body() body: { answers?: unknown; annotations?: unknown }
+    @Body(new ZodValidationPipe(answerQuestionSchema)) body: AnswerQuestionDto
   ) {
     const waiting = this.pendingQuestions.peek(toolUseId);
     if (!waiting || waiting.envId !== envId) {
-      throw new NotFoundException(
-        "This question is no longer waiting for an answer."
-      );
+      throw new NotFoundException("This question is no longer waiting for an answer.");
     }
 
-    const answers = normalizeAnswers(body?.answers);
-    if (!answers) {
-      throw new BadRequestException(
-        "answers must be an object mapping each question to the chosen option"
-      );
-    }
+    const answers: QuestionAnswers = body.answers;
     // Every question must be answered — the model asked them as a set, and a
     // partial map would silently read as "no opinion" on the rest.
-    const missing = waiting.questions
-      .map((q) => q.question)
-      .filter((q) => !answers[q]?.trim());
+    const missing = waiting.questions.map((q) => q.question).filter((q) => !answers[q]?.trim());
     if (missing.length > 0) {
-      throw new BadRequestException(
-        `Missing an answer for: ${missing.join("; ")}`
-      );
+      throw new BadRequestException(`Missing an answer for: ${missing.join("; ")}`);
     }
 
     const result = this.pendingQuestions.answer({
@@ -91,35 +74,17 @@ export class QuestionsController {
 
   /** Dismiss without answering — the model is told and carries on. */
   @Post(":toolUseId/skip")
-  skip(
-    @CurrentUser() user: AuthUser,
-    @Param("envId") envId: string,
-    @Param("toolUseId") toolUseId: string
-  ) {
+  skip(@CurrentUser() user: AuthUser, @Param("envId") envId: string, @Param("toolUseId") toolUseId: string) {
     const waiting = this.pendingQuestions.peek(toolUseId);
     if (!waiting || waiting.envId !== envId) {
-      throw new NotFoundException(
-        "This question is no longer waiting for an answer."
-      );
+      throw new NotFoundException("This question is no longer waiting for an answer.");
     }
     const result = this.pendingQuestions.skip(toolUseId, user.id);
     if (!result.ok) {
-      throw new NotFoundException(
-        "This question is no longer waiting for an answer."
-      );
+      throw new NotFoundException("This question is no longer waiting for an answer.");
     }
     return { ok: true };
   }
-}
-
-function normalizeAnswers(raw: unknown): QuestionAnswers | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const out: QuestionAnswers = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof value !== "string") return null;
-    out[key] = value;
-  }
-  return out;
 }
 
 function normalizeAnnotations(raw: unknown): QuestionAnnotations | null {

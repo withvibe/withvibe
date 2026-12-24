@@ -1,11 +1,4 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  ForbiddenException,
-  Post,
-  UseGuards,
-} from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Post, UseGuards } from "@nestjs/common";
 import { JwtAuthGuard } from "../../auth/jwt-auth.guard";
 import { CurrentUser } from "../../auth/current-user.decorator";
 import type { AuthUser } from "../../auth/jwt.strategy";
@@ -34,10 +27,7 @@ export class BenchController {
   ) {}
 
   @Post()
-  async run(
-    @CurrentUser() user: AuthUser,
-    @Body() body: BenchScenario & { writeReport?: boolean }
-  ) {
+  async run(@CurrentUser() user: AuthUser, @Body() body: BenchScenario & { writeReport?: boolean }) {
     const scenario = this.validate(body);
 
     const env = await this.prisma.client.env.findUnique({
@@ -53,9 +43,7 @@ export class BenchController {
     }
     await this.access.member(user.id, env.workspaceId);
     if (!env.workspace.debugMode) {
-      throw new ForbiddenException(
-        "Bench requires the workspace to have debugMode enabled"
-      );
+      throw new ForbiddenException("Bench requires the workspace to have debugMode enabled");
     }
 
     const report = await this.bench.run(scenario);
@@ -85,16 +73,9 @@ export class BenchController {
     }
     if (
       input.engines &&
-      !input.engines.every(
-        (e) =>
-          e === "agent_sdk" ||
-          e === "claude_code" ||
-          e === "claude_code_direct"
-      )
+      !input.engines.every((e) => e === "agent_sdk" || e === "claude_code" || e === "claude_code_direct")
     ) {
-      throw new BadRequestException(
-        "engines may only contain 'agent_sdk', 'claude_code', or 'claude_code_direct'"
-      );
+      throw new BadRequestException("engines may only contain 'agent_sdk', 'claude_code', or 'claude_code_direct'");
     }
     return input;
   }

@@ -29,8 +29,7 @@ export type AuthUser = {
 };
 
 const fromCookie: JwtFromRequestFunction = (req: Request) => {
-  const cookies = (req as Request & { cookies?: Record<string, string> })
-    .cookies;
+  const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
   return cookies?.[SESSION_COOKIE_NAME] ?? null;
 };
 
@@ -43,9 +42,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, "jwt") {
   ) {
     const secret = config.get<string>("INTERNAL_JWT_SECRET");
     if (!secret) {
-      throw new Error(
-        "INTERNAL_JWT_SECRET is not set — configure it in apps/api/.env"
-      );
+      throw new Error("INTERNAL_JWT_SECRET is not set — configure it in apps/api/.env");
     }
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
@@ -57,8 +54,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, "jwt") {
         (req: Request) => {
           const token = fromCookie(req);
           if (token) {
-            (req as Request & { _hadSessionCookie?: boolean })._hadSessionCookie =
-              true;
+            (req as Request & { _hadSessionCookie?: boolean })._hadSessionCookie = true;
           }
           return token;
         },
@@ -70,16 +66,10 @@ export class JwtStrategy extends PassportStrategy(Strategy, "jwt") {
     });
   }
 
-  async validate(
-    req: Request,
-    payload: BridgeJwtPayload
-  ): Promise<AuthUser> {
+  async validate(req: Request, payload: BridgeJwtPayload): Promise<AuthUser> {
     if (!payload?.userId || !payload?.email) {
-      const hadCookie = (req as Request & { _hadSessionCookie?: boolean })
-        ._hadSessionCookie;
-      this.logger.warn(
-        `Rejected JWT with malformed payload (hadCookie=${hadCookie ? "yes" : "no"} url=${req.url})`
-      );
+      const hadCookie = (req as Request & { _hadSessionCookie?: boolean })._hadSessionCookie;
+      this.logger.warn(`Rejected JWT with malformed payload (hadCookie=${hadCookie ? "yes" : "no"} url=${req.url})`);
       throw new UnauthorizedException("Malformed token");
     }
     return { id: payload.userId, email: payload.email };

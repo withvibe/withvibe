@@ -60,10 +60,7 @@ export function readSharedServices(composeYaml: string): string[] {
     // Plain .get() (no keepScalar) — like the `x-expose` handling: scalars
     // come back as JS values, collections as nodes.
     const v: unknown = svc.get("x-use-shared");
-    const optedIn =
-      v === true ||
-      (typeof v === "string" && v.trim() !== "") ||
-      (isSeq(v) && v.items.length > 0);
+    const optedIn = v === true || (typeof v === "string" && v.trim() !== "") || (isSeq(v) && v.items.length > 0);
     if (optedIn) out.push(name);
   }
   return out;
@@ -74,9 +71,7 @@ export function readSharedServices(composeYaml: string): string[] {
 // `x-use-shared`, this is INTENT ONLY — it publishes nothing by itself and
 // is inert to the security gate. The platform allocates a unique host port
 // and injects a `ports:` mapping ONLY for operator-authorized envs.
-export function readTcpExposed(
-  composeYaml: string
-): { service: string; containerPort: number }[] {
+export function readTcpExposed(composeYaml: string): { service: string; containerPort: number }[] {
   let doc;
   try {
     doc = parseDocument(composeYaml);
@@ -123,8 +118,7 @@ export function injectPublishedPort(
   }
   if (!isMap(svc)) return composeYaml;
 
-  const mapping =
-    (bindIp ? `${bindIp}:` : "") + `${hostPort}:${containerPort}`;
+  const mapping = (bindIp ? `${bindIp}:` : "") + `${hostPort}:${containerPort}`;
   const sameTarget = (item: unknown): boolean => {
     const s = item instanceof Scalar ? String(item.value) : null;
     if (!s) return false;
@@ -172,29 +166,16 @@ export function rebaseBuildPaths(composeYaml: string, subdir: string): string {
     const build = svc.get("build", true);
     if (build instanceof Scalar && typeof build.value === "string") {
       if (isRelative(build.value)) {
-        build.value = `./${prefix}/${build.value.replace(/^\.\/?/, "")}`.replace(
-          /\/+$/,
-          ""
-        );
+        build.value = `./${prefix}/${build.value.replace(/^\.\/?/, "")}`.replace(/\/+$/, "");
       }
       continue;
     }
     if (isMap(build)) {
       const ctx = build.get("context");
       if (typeof ctx === "string" && isRelative(ctx)) {
-        build.set(
-          "context",
-          `./${prefix}/${ctx.replace(/^\.\/?/, "")}`.replace(/\/+$/, "")
-        );
-      } else if (
-        ctx instanceof Scalar &&
-        typeof ctx.value === "string" &&
-        isRelative(ctx.value)
-      ) {
-        ctx.value = `./${prefix}/${ctx.value.replace(/^\.\/?/, "")}`.replace(
-          /\/+$/,
-          ""
-        );
+        build.set("context", `./${prefix}/${ctx.replace(/^\.\/?/, "")}`.replace(/\/+$/, ""));
+      } else if (ctx instanceof Scalar && typeof ctx.value === "string" && isRelative(ctx.value)) {
+        ctx.value = `./${prefix}/${ctx.value.replace(/^\.\/?/, "")}`.replace(/\/+$/, "");
       }
     }
   }
@@ -212,14 +193,7 @@ export function rebaseBuildPaths(composeYaml: string, subdir: string): string {
 //
 // Returns the rewritten YAML plus a map of service → full URL for the UI to display.
 export function rewriteComposeForSubdomain(input: RewriteInput): RewriteOutput {
-  const {
-    composeYaml,
-    envId,
-    baseDomain,
-    proxyNetworkName,
-    traefikEntrypoint,
-    traefikCertResolver,
-  } = input;
+  const { composeYaml, envId, baseDomain, proxyNetworkName, traefikEntrypoint, traefikCertResolver } = input;
   const short = envShortId(envId);
   const scheme = isHttpsDomain(baseDomain) ? "https" : "http";
 
@@ -267,8 +241,7 @@ export function rewriteComposeForSubdomain(input: RewriteInput): RewriteOutput {
     const routerId = `env-${short}-${svcName}`;
     // Authoritative port priority: explicit existing traefik server.port label
     // (template author's intent) → ports → expose → x-port → 80.
-    const targetPort =
-      readExistingTraefikServerPort(svc) ?? extractInternalPort(svc);
+    const targetPort = readExistingTraefikServerPort(svc) ?? extractInternalPort(svc);
 
     svc.delete("ports");
 
@@ -383,9 +356,7 @@ function attachNetworks(svc: YAMLMap, wanted: string[]) {
   // networks as a list of strings: ["foo", "bar"]
   if (isSeq(existing)) {
     const present = new Set(
-      existing.items
-        .map((i) => (i instanceof Scalar ? String(i.value) : null))
-        .filter((x): x is string => !!x)
+      existing.items.map((i) => (i instanceof Scalar ? String(i.value) : null)).filter((x): x is string => !!x)
     );
     for (const name of wanted) {
       if (!present.has(name)) existing.add(name);
@@ -409,9 +380,7 @@ function detachNetwork(svc: YAMLMap, name: string) {
   const existing = svc.get("networks", true);
   if (existing == null) return;
   if (isSeq(existing)) {
-    existing.items = existing.items.filter(
-      (i) => !(i instanceof Scalar && String(i.value) === name)
-    );
+    existing.items = existing.items.filter((i) => !(i instanceof Scalar && String(i.value) === name));
     return;
   }
   if (isMap(existing) && existing.has(name)) {
@@ -468,8 +437,7 @@ function hasTraefikEnableLabel(svc: YAMLMap): boolean {
   if (isMap(labels)) {
     const v = labels.get("traefik.enable");
     if (v === true || v === "true") return true;
-    if (v instanceof Scalar && (v.value === true || v.value === "true"))
-      return true;
+    if (v instanceof Scalar && (v.value === true || v.value === "true")) return true;
   }
   return false;
 }
@@ -481,9 +449,7 @@ function hasTraefikEnableLabel(svc: YAMLMap): boolean {
 function readExistingTraefikServerPort(svc: YAMLMap): number | null {
   const labels = svc.get("labels", true);
   const check = (raw: string): number | null => {
-    const m = /^traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port=(\d+)$/.exec(
-      raw
-    );
+    const m = /^traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port=(\d+)$/.exec(raw);
     return m ? Number(m[1]) : null;
   };
   if (isSeq(labels)) {
@@ -500,9 +466,7 @@ function readExistingTraefikServerPort(svc: YAMLMap): number | null {
       const k = pair.key instanceof Scalar ? String(pair.key.value) : null;
       const v = pair.value instanceof Scalar ? String(pair.value.value) : null;
       if (!k || !v) continue;
-      const m = /^traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port$/.exec(
-        k
-      );
+      const m = /^traefik\.http\.services\.[^.]+\.loadbalancer\.server\.port$/.exec(k);
       if (m && /^\d+$/.test(v)) return Number(v);
     }
   }

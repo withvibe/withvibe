@@ -1,4 +1,5 @@
 import { Injectable } from "@nestjs/common";
+import type { RoutingMode } from "@withvibe/db";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
@@ -37,7 +38,7 @@ export type TemplateState = {
   variables: Array<Record<string, unknown>>;
   assets: Array<{ path: string; content: string; isTemplate: boolean }>;
   services: Array<Record<string, unknown>>;
-  routingMode: "port" | "subdomain";
+  routingMode: RoutingMode;
   routingBaseDomain: string;
   agentInstructions: string;
 };
@@ -143,11 +144,7 @@ export class TemplateAssistService {
     private readonly access: WorkspaceAccessService
   ) {}
 
-  async assist(
-    userId: string,
-    workspaceId: string,
-    body: AssistRequest
-  ): Promise<ReadableStream<Uint8Array>> {
+  async assist(userId: string, workspaceId: string, body: AssistRequest): Promise<ReadableStream<Uint8Array>> {
     await this.access.admin(userId, workspaceId);
 
     const workspace = await this.prisma.client.workspace.findUnique({
@@ -156,9 +153,7 @@ export class TemplateAssistService {
     });
     const credential = workspace?.anthropicApiKey;
     if (!credential) {
-      throw new Error(
-        "No Anthropic credential configured for this workspace. Set one in Settings → AI."
-      );
+      throw new Error("No Anthropic credential configured for this workspace. Set one in Settings → AI.");
     }
     const isOAuth = credential.startsWith("sk-ant-oat");
     const masked = credential.slice(0, 12) + "…" + credential.slice(-4);
@@ -187,10 +182,7 @@ export class TemplateAssistService {
     const prompt = this.buildPrompt(messages, stateSnapshot);
 
     const encoder = new TextEncoder();
-    const sendEvent = (
-      controller: ReadableStreamDefaultController<Uint8Array>,
-      event: Record<string, unknown>
-    ) => {
+    const sendEvent = (controller: ReadableStreamDefaultController<Uint8Array>, event: Record<string, unknown>) => {
       controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     };
 
@@ -236,9 +228,7 @@ export class TemplateAssistService {
             },
           });
 
-          const parser = new EditBlockParser((event) =>
-            sendEvent(controller, event)
-          );
+          const parser = new EditBlockParser((event) => sendEvent(controller, event));
 
           for await (const msg of q) {
             // Partial messages stream the underlying Anthropic events.
@@ -253,8 +243,7 @@ export class TemplateAssistService {
             if (msg.type === "assistant") {
               // Fallback for SDK builds that don't emit partial events for
               // some block types — push any text content we haven't seen.
-              const content = (msg as { message?: { content?: unknown[] } })
-                .message?.content;
+              const content = (msg as { message?: { content?: unknown[] } }).message?.content;
               if (Array.isArray(content) && !parser.sawAnyDelta) {
                 for (const block of content) {
                   const b = block as { type?: string; text?: string };
@@ -301,31 +290,18 @@ export class TemplateAssistService {
    * array of role-tagged messages. Stuff prior chat turns into the prompt
    * with role markers so the model has conversation context.
    */
-  private buildPrompt(
-    messages: AssistMessage[],
-    stateSnapshot: string
-  ): string {
+  private buildPrompt(messages: AssistMessage[], stateSnapshot: string): string {
     const last = messages[messages.length - 1];
     const history = messages.slice(0, -1);
     const historyBlock =
       history.length > 0
         ? [
             "Previous conversation:",
-            ...history.map((m) =>
-              `${m.role === "user" ? "USER" : "ASSISTANT"}: ${m.content}`
-            ),
+            ...history.map((m) => `${m.role === "user" ? "USER" : "ASSISTANT"}: ${m.content}`),
             "",
           ].join("\n")
         : "";
-    return [
-      stateSnapshot,
-      "",
-      historyBlock,
-      "Current user message:",
-      last.content,
-    ]
-      .filter(Boolean)
-      .join("\n");
+    return [stateSnapshot, "", historyBlock, "Current user message:", last.content].filter(Boolean).join("\n");
   }
 
   private normalizeMessages(raw: AssistMessage[]): AssistMessage[] {
@@ -350,20 +326,11 @@ export class TemplateAssistService {
   }
 
   private formatState(state: TemplateState): string {
-    const variables =
-      (state.variables ?? [])
-        .map((v) => `  - ${JSON.stringify(v)}`)
-        .join("\n") || "  (none)";
-    const services =
-      (state.services ?? [])
-        .map((s) => `  - ${JSON.stringify(s)}`)
-        .join("\n") || "  (none)";
+    const variables = (state.variables ?? []).map((v) => `  - ${JSON.stringify(v)}`).join("\n") || "  (none)";
+    const services = (state.services ?? []).map((s) => `  - ${JSON.stringify(s)}`).join("\n") || "  (none)";
     const assets =
       (state.assets ?? [])
-        .map(
-          (a) =>
-            `  - ${a.path}${a.isTemplate ? " [interpolated]" : ""} (${a.content.length} chars)`
-        )
+        .map((a) => `  - ${a.path}${a.isTemplate ? " [interpolated]" : ""} (${a.content.length} chars)`)
         .join("\n") || "  (none)";
     return [
       "Current template state (this is what's in the editor right now — your edits propose deltas to this):",
@@ -412,9 +379,7 @@ class EditBlockParser {
   private toolIdCounter = 0;
   sawAnyDelta = false;
 
-  constructor(
-    private readonly emit: (event: Record<string, unknown>) => void
-  ) {}
+  constructor(private readonly emit: (event: Record<string, unknown>) => void) {}
 
   push(chunk: string) {
     if (chunk.length === 0) return;
@@ -497,9 +462,7 @@ class EditBlockParser {
     } catch (err) {
       this.emit({
         type: "text_delta",
-        text: `\n\n[parse error in withvibe-edit block: ${
-          err instanceof Error ? err.message : String(err)
-        }]\n\n`,
+        text: `\n\n[parse error in withvibe-edit block: ${err instanceof Error ? err.message : String(err)}]\n\n`,
       });
       return;
     }
@@ -513,10 +476,7 @@ class EditBlockParser {
       });
       return;
     }
-    const input =
-      obj.input && typeof obj.input === "object"
-        ? (obj.input as Record<string, unknown>)
-        : {};
+    const input = obj.input && typeof obj.input === "object" ? (obj.input as Record<string, unknown>) : {};
     this.toolIdCounter += 1;
     this.emit({
       type: "tool_use",

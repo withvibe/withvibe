@@ -2,6 +2,7 @@ import "reflect-metadata";
 // Load .env BEFORE any other import so shared packages (e.g. @withvibe/db)
 // can read process.env.DATABASE_URL at import time.
 import "dotenv/config";
+import "./common/load-api-local-env";
 import { NestFactory } from "@nestjs/core";
 import { Logger } from "@nestjs/common";
 import { Logger as PinoLogger } from "nestjs-pino";
@@ -14,6 +15,7 @@ import { QaViewGateway } from "./docker/qa-view.gateway";
 import { QaViewHttpProxy } from "./docker/qa-view.http-proxy";
 import { SidecarProxy } from "./docker/sidecar-proxy";
 import { assertSecretsAtBoot } from "./common/startup-secrets";
+import { installStripeTestRawBody } from "./common/cloud-test-composition";
 
 // The api runs as root (needs docker.sock) but spawns the claude runner as
 // gid 1500. Default umask 022 produces 0644 files / 0755 dirs — claude
@@ -35,10 +37,7 @@ process.on("unhandledRejection", (reason: unknown) => {
   // Avoid using nestjs-pino here — it isn't initialized yet during boot
   // and may not be ready in all edge cases. Plain stderr is good enough
   // for a last-resort safety net; the real source logs the original error.
-  const msg =
-    reason instanceof Error
-      ? `${reason.message}\n${reason.stack}`
-      : String(reason);
+  const msg = reason instanceof Error ? `${reason.message}\n${reason.stack}` : String(reason);
   // eslint-disable-next-line no-console
   console.error(`[unhandledRejection] ${msg}`);
 });
@@ -61,15 +60,11 @@ const RECOVERABLE_SOCKET_ERRORS = new Set([
 process.on("uncaughtException", (err: NodeJS.ErrnoException) => {
   if (err && RECOVERABLE_SOCKET_ERRORS.has(err.code ?? "")) {
     // eslint-disable-next-line no-console
-    console.error(
-      `[uncaughtException] ignoring transient socket error ${err.code}: ${err.message}`
-    );
+    console.error(`[uncaughtException] ignoring transient socket error ${err.code}: ${err.message}`);
     return;
   }
   // eslint-disable-next-line no-console
-  console.error(
-    `[uncaughtException] fatal: ${err?.stack ?? String(err)} — exiting`
-  );
+  console.error(`[uncaughtException] fatal: ${err?.stack ?? String(err)} — exiting`);
   process.exit(1);
 });
 
@@ -81,7 +76,7 @@ async function bootstrap() {
   // Use a buffered Nest logger until pino is wired up — defers any boot-time
   // log calls until useLogger() flushes them through pino, so even startup
   // messages are structured.
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create(AppModule, { bufferLogs: true, bodyParser: false });
   app.useLogger(app.get(PinoLogger));
   app.setGlobalPrefix("api");
   // Default body-parser cap is 100KB — too small for template saves that
@@ -96,11 +91,12 @@ async function bootstrap() {
   app.use(cookieParser());
   app.use(app.get(QaViewHttpProxy).middleware());
   app.use(app.get(SidecarProxy).middleware());
+  installStripeTestRawBody(app);
   app.use(json({ limit: "50mb" }));
   app.use(urlencoded({ limit: "50mb", extended: true }));
 
   const port = Number(process.env.API_PORT) || 4000;
-  await app.listen(port);
+  await app.listen(port, process.env.API_HOST || "0.0.0.0");
 
   // Attach WebSocket upgrade handler to the underlying HTTP server.
   // Done after listen() so httpServer is bound.
@@ -117,12 +113,8 @@ async function bootstrap() {
 
   const logger = new Logger("Bootstrap");
   logger.log(`Nest API listening on http://localhost:${port}/api`);
-  logger.log(
-    `Terminal WebSocket handler attached at ws://localhost:${port}/api/terminal/:envId/:container`
-  );
-  logger.log(
-    `QA-browser extension WebSocket handler attached at ws://localhost:${port}/api/qa-browser/ws/:envId`
-  );
+  logger.log(`Terminal WebSocket handler attached at ws://localhost:${port}/api/terminal/:envId/:container`);
+  logger.log(`QA-browser extension WebSocket handler attached at ws://localhost:${port}/api/qa-browser/ws/:envId`);
   logger.log(
     `QA-browser noVNC viewer at http://localhost:${port}/api/qa-browser/view/:envId (WS relay at /api/qa-browser/view-ws/:envId)`
   );

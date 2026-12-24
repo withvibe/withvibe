@@ -15,6 +15,15 @@ import {
   UseInterceptors,
 } from "@nestjs/common";
 import { FilesInterceptor } from "@nestjs/platform-express";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import {
+  createFolderSchema,
+  renameEntrySchema,
+  writeFileSchema,
+  type CreateFolderDto,
+  type RenameEntryDto,
+  type WriteFileDto,
+} from "./dto/env-context.dto";
 import { createReadStream } from "fs";
 import * as path from "path";
 import type { Response } from "express";
@@ -22,11 +31,7 @@ import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { EnvContextService } from "./env-context.service";
-import {
-  MAX_ENV_CONTEXT_FILES,
-  MAX_ENV_CONTEXT_FILE_BYTES,
-  MAX_ENV_CONTEXT_TOTAL_BYTES,
-} from "./env-context-types";
+import { MAX_ENV_CONTEXT_FILES, MAX_ENV_CONTEXT_FILE_BYTES, MAX_ENV_CONTEXT_TOTAL_BYTES } from "./env-context-types";
 
 const MIME_BY_EXT: Record<string, string> = {
   ".pdf": "application/pdf",
@@ -56,11 +61,7 @@ export class EnvContextController {
   constructor(private readonly context: EnvContextService) {}
 
   @Get("tree")
-  tree(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  tree(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     return this.context.tree(user.id, workspaceId, envId);
   }
 
@@ -74,13 +75,7 @@ export class EnvContextController {
     @Res() res: Response
   ) {
     if (!relPath) throw new BadRequestException("Missing path query param");
-    const { absPath, size, filename } =
-      await this.context.resolveFileForDownload(
-        user.id,
-        workspaceId,
-        envId,
-        relPath
-      );
+    const { absPath, size, filename } = await this.context.resolveFileForDownload(user.id, workspaceId, envId, relPath);
     const ext = path.extname(absPath).toLowerCase();
     const mime = MIME_BY_EXT[ext] ?? "application/octet-stream";
     const isAttachment = disposition === "attachment";
@@ -124,10 +119,7 @@ export class EnvContextController {
     if (pathsRaw) {
       try {
         const parsed = JSON.parse(pathsRaw);
-        if (
-          Array.isArray(parsed) &&
-          parsed.every((p) => typeof p === "string")
-        ) {
+        if (Array.isArray(parsed) && parsed.every((p) => typeof p === "string")) {
           paths = parsed as string[];
         }
       } catch {
@@ -159,20 +151,9 @@ export class EnvContextController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { fromPath?: string; toPath?: string }
+    @Body(new ZodValidationPipe(renameEntrySchema)) dto: RenameEntryDto
   ) {
-    const fromPath = body?.fromPath?.trim();
-    const toPath = body?.toPath?.trim();
-    if (!fromPath || !toPath) {
-      throw new BadRequestException("fromPath and toPath are required");
-    }
-    return this.context.renameEntry(
-      user.id,
-      workspaceId,
-      envId,
-      fromPath,
-      toPath
-    );
+    return this.context.renameEntry(user.id, workspaceId, envId, dto.fromPath, dto.toPath);
   }
 
   /**
@@ -185,11 +166,9 @@ export class EnvContextController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { path?: string }
+    @Body(new ZodValidationPipe(createFolderSchema)) dto: CreateFolderDto
   ) {
-    const relPath = body?.path?.trim();
-    if (!relPath) throw new BadRequestException("path is required");
-    return this.context.createFolder(user.id, workspaceId, envId, relPath);
+    return this.context.createFolder(user.id, workspaceId, envId, dto.path);
   }
 
   /**
@@ -202,18 +181,9 @@ export class EnvContextController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { path?: string; content?: string }
+    @Body(new ZodValidationPipe(writeFileSchema)) dto: WriteFileDto
   ) {
-    const relPath = body?.path?.trim();
-    if (!relPath) throw new BadRequestException("path is required");
-    const content = typeof body?.content === "string" ? body.content : "";
-    return this.context.createFile(
-      user.id,
-      workspaceId,
-      envId,
-      relPath,
-      content
-    );
+    return this.context.createFile(user.id, workspaceId, envId, dto.path, dto.content);
   }
 
   /**
@@ -226,18 +196,9 @@ export class EnvContextController {
     @CurrentUser() user: AuthUser,
     @Param("workspaceId") workspaceId: string,
     @Param("envId") envId: string,
-    @Body() body: { path?: string; content?: string }
+    @Body(new ZodValidationPipe(writeFileSchema)) dto: WriteFileDto
   ) {
-    const relPath = body?.path?.trim();
-    if (!relPath) throw new BadRequestException("path is required");
-    const content = typeof body?.content === "string" ? body.content : "";
-    return this.context.writeFile(
-      user.id,
-      workspaceId,
-      envId,
-      relPath,
-      content
-    );
+    return this.context.writeFile(user.id, workspaceId, envId, dto.path, dto.content);
   }
 
   /**
@@ -256,4 +217,3 @@ export class EnvContextController {
     return this.context.readFileText(user.id, workspaceId, envId, relPath);
   }
 }
-

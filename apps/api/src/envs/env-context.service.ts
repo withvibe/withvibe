@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import * as fs from "fs/promises";
 import { type Dirent } from "fs";
 import * as path from "node:path";
@@ -63,11 +59,7 @@ export class EnvContextService {
 
   // ---------- public API --------------------------------------------------
 
-  async tree(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ): Promise<{ root: EnvContextTreeEntry }> {
+  async tree(userId: string, workspaceId: string, envId: string): Promise<{ root: EnvContextTreeEntry }> {
     await this.assertEnv(userId, workspaceId, envId);
     const root = await this.rootDir(workspaceId, envId);
     await fs.mkdir(root, { recursive: true });
@@ -124,9 +116,7 @@ export class EnvContextService {
     const normalized = files.map((f) => {
       const rel = normalizeContextRelPath(f.relPath);
       if (f.buffer.byteLength > MAX_ENV_CONTEXT_FILE_BYTES) {
-        throw new BadRequestException(
-          `"${rel}" exceeds ${MAX_ENV_CONTEXT_FILE_BYTES / 1024 / 1024}MB per-file limit`
-        );
+        throw new BadRequestException(`"${rel}" exceeds ${MAX_ENV_CONTEXT_FILE_BYTES / 1024 / 1024}MB per-file limit`);
       }
       return { rel, buffer: f.buffer };
     });
@@ -135,14 +125,9 @@ export class EnvContextService {
     const root = await this.rootDir(workspaceId, envId);
     await fs.mkdir(root, { recursive: true });
     const { fileCount, totalBytes } = await this.measure(root);
-    const incomingBytes = normalized.reduce(
-      (s, n) => s + n.buffer.byteLength,
-      0
-    );
+    const incomingBytes = normalized.reduce((s, n) => s + n.buffer.byteLength, 0);
     if (fileCount + normalized.length > MAX_ENV_CONTEXT_FILES) {
-      throw new BadRequestException(
-        `Too many extra-context files — limit ${MAX_ENV_CONTEXT_FILES}`
-      );
+      throw new BadRequestException(`Too many extra-context files — limit ${MAX_ENV_CONTEXT_FILES}`);
     }
     if (totalBytes + incomingBytes > MAX_ENV_CONTEXT_TOTAL_BYTES) {
       throw new BadRequestException(
@@ -152,29 +137,18 @@ export class EnvContextService {
 
     // Write to durable storage (LOCAL = disk; S3 = bucket).
     for (const n of normalized) {
-      await this.storage.writeExtraContextFile(
-        workspaceId,
-        envId,
-        n.rel,
-        n.buffer
-      );
+      await this.storage.writeExtraContextFile(workspaceId, envId, n.rel, n.buffer);
     }
 
     // Materialize so a running container sees it via bind-mount, and so the
     // tree endpoint reads the new files.
     await this.storage
       .syncToEnvClone(workspaceId, envId)
-      .catch((err) =>
-        this.logger.error(
-          `syncToEnvClone after extra-context upload failed (env=${envId}): ${err}`
-        )
-      );
+      .catch((err) => this.logger.error(`syncToEnvClone after extra-context upload failed (env=${envId}): ${err}`));
 
     await this.codeWorkspace.writeWorkspaceFiles(envId);
 
-    this.logger.info(
-      `Env ${envId} extra-context: uploaded ${normalized.length} file(s)`
-    );
+    this.logger.info(`Env ${envId} extra-context: uploaded ${normalized.length} file(s)`);
     return this.tree(userId, workspaceId, envId);
   }
 
@@ -200,9 +174,7 @@ export class EnvContextService {
     await this.storage
       .deleteExtraContextEntry(workspaceId, envId, relPath)
       .catch((err) =>
-        this.logger.warn(
-          `Storage delete after extra-context unlink failed (env=${envId}, path=${relPath}): ${err}`
-        )
+        this.logger.warn(`Storage delete after extra-context unlink failed (env=${envId}, path=${relPath}): ${err}`)
       );
     await this.codeWorkspace.writeWorkspaceFiles(envId);
     this.logger.info(`Env ${envId} extra-context deleted: ${relPath}`);
@@ -272,34 +244,23 @@ export class EnvContextService {
     }
     const buffer = Buffer.from(content ?? "", "utf-8");
     if (buffer.byteLength > MAX_ENV_CONTEXT_FILE_BYTES) {
-      throw new BadRequestException(
-        `Content exceeds ${MAX_ENV_CONTEXT_FILE_BYTES / 1024 / 1024}MB per-file limit`
-      );
+      throw new BadRequestException(`Content exceeds ${MAX_ENV_CONTEXT_FILE_BYTES / 1024 / 1024}MB per-file limit`);
     }
     // Quota check before writing.
     const { fileCount, totalBytes } = await this.measure(root);
     if (fileCount + 1 > MAX_ENV_CONTEXT_FILES) {
-      throw new BadRequestException(
-        `Too many extra-context files — limit ${MAX_ENV_CONTEXT_FILES}`
-      );
+      throw new BadRequestException(`Too many extra-context files — limit ${MAX_ENV_CONTEXT_FILES}`);
     }
     if (totalBytes + buffer.byteLength > MAX_ENV_CONTEXT_TOTAL_BYTES) {
       throw new BadRequestException(
         `Total extra-context size would exceed ${MAX_ENV_CONTEXT_TOTAL_BYTES / 1024 / 1024}MB`
       );
     }
-    await this.storage.writeExtraContextFile(
-      workspaceId,
-      envId,
-      this.normalizeRel(relPath),
-      buffer
-    );
+    await this.storage.writeExtraContextFile(workspaceId, envId, this.normalizeRel(relPath), buffer);
     await this.storage
       .syncToEnvClone(workspaceId, envId)
       .catch((err) =>
-        this.logger.error(
-          `syncToEnvClone after extra-context file create failed (env=${envId}): ${err}`
-        )
+        this.logger.error(`syncToEnvClone after extra-context file create failed (env=${envId}): ${err}`)
       );
     await this.codeWorkspace.writeWorkspaceFiles(envId);
     this.logger.info(`Env ${envId} extra-context file created: ${relPath}`);
@@ -330,9 +291,7 @@ export class EnvContextService {
     try {
       const st = await fs.stat(abs);
       if (st.isDirectory()) {
-        throw new BadRequestException(
-          "A folder exists at that path — refusing to replace it with a file"
-        );
+        throw new BadRequestException("A folder exists at that path — refusing to replace it with a file");
       }
       existing = { size: st.size };
     } catch (err) {
@@ -341,37 +300,23 @@ export class EnvContextService {
     }
     const buffer = Buffer.from(content ?? "", "utf-8");
     if (buffer.byteLength > MAX_ENV_CONTEXT_FILE_BYTES) {
-      throw new BadRequestException(
-        `Content exceeds ${MAX_ENV_CONTEXT_FILE_BYTES / 1024 / 1024}MB per-file limit`
-      );
+      throw new BadRequestException(`Content exceeds ${MAX_ENV_CONTEXT_FILE_BYTES / 1024 / 1024}MB per-file limit`);
     }
     const { fileCount, totalBytes } = await this.measure(root);
     const willAddFile = existing === null;
     if (willAddFile && fileCount + 1 > MAX_ENV_CONTEXT_FILES) {
-      throw new BadRequestException(
-        `Too many extra-context files — limit ${MAX_ENV_CONTEXT_FILES}`
-      );
+      throw new BadRequestException(`Too many extra-context files — limit ${MAX_ENV_CONTEXT_FILES}`);
     }
-    const projectedTotal =
-      totalBytes - (existing?.size ?? 0) + buffer.byteLength;
+    const projectedTotal = totalBytes - (existing?.size ?? 0) + buffer.byteLength;
     if (projectedTotal > MAX_ENV_CONTEXT_TOTAL_BYTES) {
       throw new BadRequestException(
         `Total extra-context size would exceed ${MAX_ENV_CONTEXT_TOTAL_BYTES / 1024 / 1024}MB`
       );
     }
-    await this.storage.writeExtraContextFile(
-      workspaceId,
-      envId,
-      this.normalizeRel(relPath),
-      buffer
-    );
+    await this.storage.writeExtraContextFile(workspaceId, envId, this.normalizeRel(relPath), buffer);
     await this.storage
       .syncToEnvClone(workspaceId, envId)
-      .catch((err) =>
-        this.logger.error(
-          `syncToEnvClone after extra-context file write failed (env=${envId}): ${err}`
-        )
-      );
+      .catch((err) => this.logger.error(`syncToEnvClone after extra-context file write failed (env=${envId}): ${err}`));
     await this.codeWorkspace.writeWorkspaceFiles(envId);
     this.logger.info(
       `Env ${envId} extra-context file ${existing ? "updated" : "created"}: ${relPath} (${buffer.byteLength}B)`
@@ -415,9 +360,7 @@ export class EnvContextService {
       const sniff = Buffer.alloc(sniffLen);
       await fd.read(sniff, 0, sniffLen, 0);
       if (sniff.includes(0)) {
-        throw new BadRequestException(
-          "File looks binary — refusing to load as text. Use Download instead."
-        );
+        throw new BadRequestException("File looks binary — refusing to load as text. Use Download instead.");
       }
     } finally {
       await fd.close();
@@ -428,7 +371,10 @@ export class EnvContextService {
 
   /** Strip leading/trailing slashes and normalize separators. */
   private normalizeRel(relPath: string): string {
-    return relPath.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    return relPath
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "");
   }
 
   async renameEntry(
@@ -467,30 +413,19 @@ export class EnvContextService {
     // For LOCAL mode where storage IS the env clone dir, this is a no-op
     // because the disk rename already moved storage. Detect by computing the
     // would-be storage path and seeing whether it matches the on-disk one.
-    await this.mirrorRenameToStorage(workspaceId, envId, fromRel, toRel).catch(
-      (err) =>
-        this.logger.warn(
-          `Storage mirror rename failed (env=${envId}): ${err}`
-        )
+    await this.mirrorRenameToStorage(workspaceId, envId, fromRel, toRel).catch((err) =>
+      this.logger.warn(`Storage mirror rename failed (env=${envId}): ${err}`)
     );
 
     await this.codeWorkspace.writeWorkspaceFiles(envId);
-    this.logger.info(
-      `Env ${envId} extra-context renamed: ${fromRel} -> ${toRel}`
-    );
+    this.logger.info(`Env ${envId} extra-context renamed: ${fromRel} -> ${toRel}`);
     return this.tree(userId, workspaceId, envId);
   }
 
   // ---------- internals ---------------------------------------------------
 
-  private async rootDir(
-    workspaceId: string,
-    envId: string
-  ): Promise<string> {
-    return path.join(
-      this.envClones.envDir(workspaceId, envId),
-      "extracontext"
-    );
+  private async rootDir(workspaceId: string, envId: string): Promise<string> {
+    return path.join(this.envClones.envDir(workspaceId, envId), "extracontext");
   }
 
   private resolveSafe(root: string, rel: string): string | null {
@@ -504,10 +439,7 @@ export class EnvContextService {
     return target;
   }
 
-  private async walk(
-    absDir: string,
-    relPosix: string
-  ): Promise<EnvContextTreeEntry[]> {
+  private async walk(absDir: string, relPosix: string): Promise<EnvContextTreeEntry[]> {
     let entries: Dirent[];
     try {
       entries = (await fs.readdir(absDir, {
@@ -556,9 +488,7 @@ export class EnvContextService {
   }
 
   /** Walk a directory once, returning aggregate file count + total bytes. */
-  private async measure(
-    absDir: string
-  ): Promise<{ fileCount: number; totalBytes: number }> {
+  private async measure(absDir: string): Promise<{ fileCount: number; totalBytes: number }> {
     let fileCount = 0;
     let totalBytes = 0;
     const stack: string[] = [absDir];
@@ -615,17 +545,10 @@ export class EnvContextService {
     }
     if (st.isFile()) {
       const buf = await fs.readFile(newAbs);
-      await this.storage.writeExtraContextFile(
-        workspaceId,
-        envId,
-        toRel,
-        buf
-      );
+      await this.storage.writeExtraContextFile(workspaceId, envId, toRel, buf);
     } else if (st.isDirectory()) {
       // Recursively mirror every file under newAbs.
-      const stack: { abs: string; rel: string }[] = [
-        { abs: newAbs, rel: toRel },
-      ];
+      const stack: { abs: string; rel: string }[] = [{ abs: newAbs, rel: toRel }];
       while (stack.length) {
         const cur = stack.pop()!;
         const entries = (await fs.readdir(cur.abs, {
@@ -640,12 +563,7 @@ export class EnvContextService {
             stack.push({ abs: childAbs, rel: childRel });
           } else if (e.isFile()) {
             const buf = await fs.readFile(childAbs);
-            await this.storage.writeExtraContextFile(
-              workspaceId,
-              envId,
-              childRel,
-              buf
-            );
+            await this.storage.writeExtraContextFile(workspaceId, envId, childRel, buf);
           }
         }
       }
@@ -654,11 +572,7 @@ export class EnvContextService {
     await this.storage.deleteExtraContextEntry(workspaceId, envId, fromRel);
   }
 
-  private async assertEnv(
-    userId: string,
-    workspaceId: string,
-    envId: string
-  ): Promise<void> {
+  private async assertEnv(userId: string, workspaceId: string, envId: string): Promise<void> {
     await this.access.member(userId, workspaceId);
     const env = await this.prisma.client.env.findUnique({
       where: { id: envId },

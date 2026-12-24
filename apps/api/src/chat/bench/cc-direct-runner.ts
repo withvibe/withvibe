@@ -1,9 +1,5 @@
 import { spawn } from "child_process";
-import type {
-  BenchEngineRun,
-  BenchScenario,
-  BenchTurnMetrics,
-} from "./bench.types";
+import type { BenchEngineRun, BenchScenario, BenchTurnMetrics } from "./bench.types";
 
 /**
  * Run a scenario through the host `claude` CLI directly — no docker, no MCP,
@@ -15,10 +11,7 @@ import type {
  * it back through the resume flag, mirroring how the in-process engines
  * handle multi-turn.
  */
-export async function runCcDirect(
-  scenario: BenchScenario,
-  iteration: number
-): Promise<BenchEngineRun> {
+export async function runCcDirect(scenario: BenchScenario, iteration: number): Promise<BenchEngineRun> {
   const cwd = scenario.ccDirectCwd ?? process.cwd();
   const turns: BenchTurnMetrics[] = [];
   let resumeSessionId: string | null = null;
@@ -42,10 +35,8 @@ export async function runCcDirect(
   const sumCacheReadTokens = sumOf(turns, (t) => t.cacheReadTokens);
   const sumCacheCreationTokens = sumOf(turns, (t) => t.cacheCreationTokens);
   const totalCostUsd = sumOf(turns, (t) => t.totalCostUsd ?? 0);
-  const cacheDenom =
-    sumCacheReadTokens + sumInputTokens + sumCacheCreationTokens;
-  const cacheHitRatio =
-    cacheDenom === 0 ? null : sumCacheReadTokens / cacheDenom;
+  const cacheDenom = sumCacheReadTokens + sumInputTokens + sumCacheCreationTokens;
+  const cacheHitRatio = cacheDenom === 0 ? null : sumCacheReadTokens / cacheDenom;
 
   return {
     engine: "claude_code_direct",
@@ -174,19 +165,13 @@ async function runCcDirectTurn(args: {
       sessionId = ev.session_id;
     } else if (ev.type === "stream_event") {
       const delta = ev.event?.delta;
-      if (
-        ev.event?.type === "content_block_delta" &&
-        delta?.type === "text_delta" &&
-        delta.text &&
-        ttftMs === null
-      ) {
+      if (ev.event?.type === "content_block_delta" && delta?.type === "text_delta" && delta.text && ttftMs === null) {
         ttftMs = Date.now() - receivedAt;
       }
     } else if (ev.type === "assistant") {
       for (const block of ev.message.content) {
         if (block.type === "tool_use") {
-          toolCallsByName[block.name] =
-            (toolCallsByName[block.name] ?? 0) + 1;
+          toolCallsByName[block.name] = (toolCallsByName[block.name] ?? 0) + 1;
           if (block.id) {
             toolStartTimes.set(block.id, {
               name: block.name,

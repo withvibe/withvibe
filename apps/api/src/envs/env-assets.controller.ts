@@ -1,23 +1,10 @@
-import {
-  Controller,
-  Delete,
-  Get,
-  Param,
-  Post,
-  UploadedFiles,
-  UseGuards,
-  UseInterceptors,
-} from "@nestjs/common";
+import { Controller, Delete, Get, Param, Post, UploadedFiles, UseGuards, UseInterceptors } from "@nestjs/common";
 import { FilesInterceptor } from "@nestjs/platform-express";
 import { JwtAuthGuard } from "../auth/jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { EnvAssetsService } from "./env-assets.service";
-import {
-  MAX_ENV_ASSETS_TOTAL_BYTES,
-  MAX_ENV_ASSET_FILES,
-  MAX_ENV_ASSET_FILE_BYTES,
-} from "./envs.service";
+import { MAX_ENV_ASSETS_TOTAL_BYTES, MAX_ENV_ASSET_FILES, MAX_ENV_ASSET_FILE_BYTES } from "./envs.service";
 
 @Controller("workspaces/:workspaceId/envs/:envId/assets")
 @UseGuards(JwtAuthGuard)
@@ -25,11 +12,7 @@ export class EnvAssetsController {
   constructor(private readonly assets: EnvAssetsService) {}
 
   @Get()
-  list(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  list(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     return this.assets.list(user.id, workspaceId, envId);
   }
 
@@ -66,11 +49,6 @@ export class EnvAssetsController {
     @Param("envId") envId: string,
     @Param("assetPath") assetPath: string
   ) {
-    return this.assets.delete(
-      user.id,
-      workspaceId,
-      envId,
-      decodeURIComponent(assetPath)
-    );
+    return this.assets.delete(user.id, workspaceId, envId, decodeURIComponent(assetPath));
   }
 }

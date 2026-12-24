@@ -28,9 +28,7 @@ export class McpTokenService {
   constructor(config: ConfigService) {
     const secret = config.get<string>("INTERNAL_JWT_SECRET");
     if (!secret) {
-      throw new Error(
-        "INTERNAL_JWT_SECRET is not set — required for MCP bridge tokens"
-      );
+      throw new Error("INTERNAL_JWT_SECRET is not set — required for MCP bridge tokens");
     }
     this.secret = secret;
   }
@@ -47,11 +45,7 @@ export class McpTokenService {
     } catch {
       throw new UnauthorizedException("Invalid MCP bridge token");
     }
-    if (
-      !decoded ||
-      typeof decoded !== "object" ||
-      (decoded as { kind?: string }).kind !== "mcp-bridge"
-    ) {
+    if (!decoded || typeof decoded !== "object" || (decoded as { kind?: string }).kind !== "mcp-bridge") {
       throw new UnauthorizedException("Token is not an MCP bridge token");
     }
     const c = decoded as McpJwtClaims;

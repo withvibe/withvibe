@@ -1,7 +1,7 @@
 "use client";
 
 import { use, useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Copy, Mail, Pencil, RefreshCw } from "lucide-react";
+import { Check, Copy, Mail, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { positionLabel, MAX_BIO_LENGTH } from "@withvibe/db/profile-constants";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -58,6 +58,9 @@ export default function TeamPage(props: PageProps<"/workspaces/[id]/team">) {
   const [bio, setBio] = useState("");
   const [saving, setSaving] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [savingRoleFor, setSavingRoleFor] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<Member | null>(null);
+  const [removeInFlight, setRemoveInFlight] = useState(false);
 
   const load = useCallback(async () => {
     const res = await fetch(`/api/workspaces/${id}/members`);
@@ -70,6 +73,48 @@ export default function TeamPage(props: PageProps<"/workspaces/[id]/team">) {
 
   const me = useMemo(() => members?.find((m) => m.isMe), [members]);
   const isAdmin = me?.role === "admin";
+
+  async function changeRole(m: Member, role: "admin" | "member") {
+    if (m.role === role) return;
+    setSavingRoleFor(m.id);
+    const res = await fetch(`/api/workspaces/${id}/members/${m.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+    });
+    setSavingRoleFor(null);
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      // The server refuses to demote the last admin — surface that reason
+      // rather than a generic failure, since it's actionable.
+      toast.error(d.message || d.error || "Couldn't change the role");
+      return;
+    }
+    const who = m.isMe ? "You are" : `${m.user.name || m.user.email} is`;
+    toast.success(`${who} now ${role === "admin" ? "an admin" : "a member"}`);
+    // Reload rather than patching locally: demoting yourself removes the
+    // controls you just used, and that has to be reflected.
+    await load();
+  }
+
+  async function confirmRemove() {
+    if (!removing) return;
+    setRemoveInFlight(true);
+    const res = await fetch(`/api/workspaces/${id}/members/${removing.id}`, {
+      method: "DELETE",
+    });
+    setRemoveInFlight(false);
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}));
+      // The server refuses on the last admin and on self-removal — both are
+      // actionable, so show its reason instead of a generic failure.
+      toast.error(d.message || d.error || "Couldn't remove the member");
+      return;
+    }
+    toast.success(`${removing.user.name || removing.user.email} was removed`);
+    setRemoving(null);
+    await load();
+  }
 
   function openEdit(m: Member) {
     setEditing(m);
@@ -162,7 +207,27 @@ export default function TeamPage(props: PageProps<"/workspaces/[id]/team">) {
                       </div>
                     </TableCell>
                     <TableCell>
-                      {m.role === "admin" ? (
+                      {isAdmin ? (
+                        <select
+                          value={m.role}
+                          disabled={savingRoleFor === m.id}
+                          onChange={(e) =>
+                            void changeRole(
+                              m,
+                              e.target.value as "admin" | "member"
+                            )
+                          }
+                          className="h-8 rounded-md border border-border/60 bg-muted/40 px-2 font-mono text-xs disabled:opacity-50"
+                          title={
+                            m.isMe
+                              ? "Changing your own role takes effect immediately"
+                              : `Change ${m.user.name || m.user.email}'s role`
+                          }
+                        >
+                          <option value="admin">admin</option>
+                          <option value="member">member</option>
+                        </select>
+                      ) : m.role === "admin" ? (
                         <Badge className="bg-primary/10 text-primary border-primary/20 font-mono">
                           admin
                         </Badge>
@@ -200,16 +265,29 @@ export default function TeamPage(props: PageProps<"/workspaces/[id]/team">) {
                       )}
                     </TableCell>
                     <TableCell>
-                      {m.isMe && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          title="Edit your info"
-                          onClick={() => openEdit(m)}
-                        >
-                          <Pencil className="size-4" />
-                        </Button>
-                      )}
+                      <div className="flex items-center justify-end gap-1">
+                        {m.isMe && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            title="Edit your info"
+                            onClick={() => openEdit(m)}
+                          >
+                            <Pencil className="size-4" />
+                          </Button>
+                        )}
+                        {isAdmin && !m.isMe && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="text-muted-foreground hover:text-destructive"
+                            title={`Remove ${m.user.name || m.user.email} from this workspace`}
+                            onClick={() => setRemoving(m)}
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 );
@@ -256,6 +334,38 @@ export default function TeamPage(props: PageProps<"/workspaces/[id]/team">) {
             </Button>
             <Button onClick={saveEdit} disabled={saving}>
               {saving ? "Saving…" : "Save"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={removing !== null}
+        onOpenChange={(o) => !o && setRemoving(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove member</DialogTitle>
+            <DialogDescription>
+              {removing &&
+                `${removing.user.name || removing.user.email} will lose access to this workspace and its environments.`}
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Their account isn&apos;t deleted — chat history and workspace
+            memories stay, so re-inviting them restores access with their
+            context intact.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRemoving(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={confirmRemove}
+              disabled={removeInFlight}
+            >
+              {removeInFlight ? "Removing…" : "Remove"}
             </Button>
           </DialogFooter>
         </DialogContent>

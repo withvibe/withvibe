@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { use, useCallback, useEffect, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -15,9 +15,11 @@ import {
   RefreshCw,
   ScrollText,
   Settings2,
-  Shield,
+  Workflow,
+  Smartphone,
   Square,
   Terminal as TerminalIcon,
+  Loader2,
   Trash2,
   X,
 } from "lucide-react";
@@ -36,11 +38,13 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { cn } from "@/lib/utils";
 import { EnvironmentChat } from "./_chat";
 import { EnvPanel, LogsPanel, PreviewPanel } from "./_runtime";
+import { MobileSimulatorPanel } from "./_mobile-simulator";
 import { ComposeDialog } from "./_compose-dialog";
+import { SpecDialog, type EnvSpec } from "./_spec-dialog";
 import { TerminalPanel } from "./_terminal";
 import { AgentsPanel } from "./_agents-panel";
 import { GitPanel } from "./_git-panel";
-import { SecurityPanel } from "./_security-panel";
+import { WorkflowsPanel } from "./_workflows-panel";
 import { DatabasePanel, type DetectedDatabase } from "./_database";
 import { QaBrowserPanel } from "./_qa-browser";
 import { ContextPanel } from "./_context-panel";
@@ -76,6 +80,11 @@ type Environment = {
   containerError: string | null;
   lastContainerAt: string | null;
   composeFile: string | null;
+  /** Present only when the env was authored as a service spec. */
+  serviceSpec: EnvSpec | null;
+  /** Credentials the compiler generated for managed services. */
+  specCredentials: Record<string, Record<string, string>> | null;
+  computeTarget?: string;
   assetFiles: { path: string; size: number; updatedAt: string }[];
   detectedDatabases: DetectedDatabase[] | null;
   dbViewerPort: number | null;
@@ -159,8 +168,9 @@ export default function EnvironmentDetailPage(
   const [acting, setActing] = useState(false);
   const [errorExpanded, setErrorExpanded] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [specOpen, setSpecOpen] = useState(false);
   const [activePanel, setActivePanel] = useState<
-    "preview" | "logs" | "env" | "terminal" | "agents" | "git" | "database" | "qa-browser" | "context" | "security" | null
+    "preview" | "simulator" | "logs" | "env" | "terminal" | "agents" | "git" | "database" | "qa-browser" | "context" | "security" | null
   >(null);
   // Plugins (data-driven activity-bar entries). Cleared whenever the user
   // selects a built-in panel — only one panel is visible at a time.
@@ -181,6 +191,10 @@ export default function EnvironmentDetailPage(
   const [deleteRemoteBranch, setDeleteRemoteBranch] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  // Sticky: true from the first time the preview is opened. Only the preview
+  // gets this treatment — it is the one panel whose cost is re-fetching a
+  // remote module graph. The others rebuild cheaply and want fresh data.
+  const [previewMounted, setPreviewMounted] = useState(false);
   // Live workspace-level SSE from ActiveRunsProvider tells us whether any
   // agent turn is in flight for this env. When the devops agent runs
   // `docker compose up` via its docker-mcp tool, containerStatus flips on
@@ -190,9 +204,39 @@ export default function EnvironmentDetailPage(
   const { isRunning: isAgentRunningInEnv } = useActiveRuns();
   const agentRunning = isAgentRunningInEnv(envId);
 
+  // Open the preview once, the first time this env is seen coming up.
+  //
+  // The preview is where "it's still loading" is legible — it shows the app's
+  // own spinner and then the app itself. A status pill in the toolbar tells you
+  // something is happening; the preview shows you what, and teaches where to
+  // look next time. Without it a first-time visitor stares at an empty right
+  // side for the several minutes a first build takes.
+  //
+  // Guarded by a ref so it fires once per mount: the env polls every 2s while
+  // booting, and re-opening the panel under someone who deliberately switched
+  // to Logs or closed it would be worse than never opening it.
+  const autoOpenedPreview = useRef(false);
+  useEffect(() => {
+    if (autoOpenedPreview.current) return;
+    if (!env) return;
+    const comingUp =
+      env.containerStatus === "building" ||
+      env.containerStatus === "starting" ||
+      (env.containerStatus === "running" && !env.serviceReady);
+    if (!comingUp) return;
+    autoOpenedPreview.current = true;
+    // Never steal a panel the user already chose.
+    setActivePanel((prev) => (prev === null ? "preview" : prev));
+  }, [env]);
+
+  useEffect(() => {
+    if (activePanel === "preview") setPreviewMounted(true);
+  }, [activePanel]);
+
   function togglePanel(
     p:
       | "preview"
+      | "simulator"
       | "logs"
       | "env"
       | "terminal"
@@ -393,6 +437,12 @@ export default function EnvironmentDetailPage(
     env.containerStatus === "starting" ||
     env.containerStatus === "stopping" ||
     env.containerStatus === "building";
+  /**
+   * The env is on its way up and not usable yet — whether docker is still
+   * building or the containers are up and the app inside hasn't answered.
+   * One flag, because that distinction is ours, not the user's.
+   */
+  const booting = isTransitioning || (isRunning && !env.serviceReady);
 
   return (
     <div className="max-w-[1600px] mx-auto p-4 sm:p-6 flex flex-col gap-4 h-[calc(100vh-3.5rem)] min-h-[640px] min-w-0 overflow-hidden">
@@ -409,22 +459,30 @@ export default function EnvironmentDetailPage(
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="min-w-0 space-y-1 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-mono",
-                  badge.className
-                )}
-              >
-                <span className={cn("size-1.5 rounded-full", badge.dot)} />
-                {badge.label}
-              </span>
-              {isRunning && !env.serviceReady && (
+              {/* ONE status, never two.
+                  `running` (containers are up) and `Service starting…` (the app
+                  inside hasn't answered yet) are both true during the first
+                  build — but shown side by side they read as a contradiction to
+                  anyone who doesn't know a container from the app inside it.
+                  Not-yet-usable is the fact that matters, so it wins, and it
+                  spins: a static pill doesn't say "still working". */}
+              {booting ? (
                 <span
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-[11px] font-mono"
-                  title="The container is up, but the service inside is still booting (installing deps / first compile). The preview will be ready shortly."
+                  title="The containers are up and the app inside is still booting — installing dependencies and compiling for the first time. This is normal on a new environment and takes a few minutes."
                 >
-                  <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
-                  Service starting…
+                  <Loader2 className="size-3 animate-spin" />
+                  Starting up…
+                </span>
+              ) : (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-mono",
+                    badge.className
+                  )}
+                >
+                  <span className={cn("size-1.5 rounded-full", badge.dot)} />
+                  {badge.label}
                 </span>
               )}
               <h1 className="text-xl font-mono font-bold tracking-tight break-words">
@@ -541,15 +599,25 @@ export default function EnvironmentDetailPage(
             workspaceId={id}
             envId={envId}
             envBuilt={isRunning}
+            containerStatus={env?.containerStatus}
             prefill={chatPrefill}
             onRunSecurityScan={openSecurityScan}
           />
         </div>
 
-        {(activePanel || activePluginId) && (
+        {/* Stays MOUNTED (hidden, not removed) once the preview has been
+            opened. Unmounting destroys the preview's iframe, and rebuilding it
+            means the browser re-fetches Vite's whole module graph across the
+            network — seconds, every single time the panel is reopened.
+            `display:none` keeps the loaded document alive, so reopening is
+            instant. */}
+        {(activePanel || activePluginId || previewMounted) && (
           <aside
             style={{ width: panelWidth }}
-            className="shrink-0 relative flex flex-col rounded-md border bg-card overflow-hidden"
+            className={cn(
+              "shrink-0 relative flex flex-col rounded-md border bg-card overflow-hidden",
+              !activePanel && !activePluginId && "hidden"
+            )}
           >
             {/* Left-edge drag handle — resizes the panel */}
             <div
@@ -577,8 +645,23 @@ export default function EnvironmentDetailPage(
               </button>
             </div>
             <div className="flex-1 min-h-0 overflow-hidden">
-              {activePanel === "preview" && (
-                <PreviewPanel
+              {previewMounted && (
+                <div
+                  className={cn(
+                    "h-full",
+                    activePanel !== "preview" && "hidden"
+                  )}
+                >
+                  <PreviewPanel
+                    containerStatus={env.containerStatus}
+                    serviceReady={env.serviceReady}
+                    containerPorts={env.containerPorts}
+                    serviceUrls={env.serviceUrls}
+                  />
+                </div>
+              )}
+              {activePanel === "simulator" && (
+                <MobileSimulatorPanel
                   containerStatus={env.containerStatus}
                   serviceReady={env.serviceReady}
                   containerPorts={env.containerPorts}
@@ -599,6 +682,12 @@ export default function EnvironmentDetailPage(
                     envId={envId}
                     repos={env.repos}
                     composeFile={env.composeFile}
+                    onOpenSpec={() => setSpecOpen(true)}
+                    specServiceCount={
+                      env.serviceSpec
+                        ? Object.keys(env.serviceSpec.services ?? {}).length
+                        : null
+                    }
                     chatEngine={env.chatEngine}
                     qaBrowserMode={env.qaBrowserMode}
                     modelChoice={env.modelChoice}
@@ -637,7 +726,7 @@ export default function EnvironmentDetailPage(
                 />
               )}
               {activePanel === "security" && (
-                <SecurityPanel
+                <WorkflowsPanel
                   workspaceId={id}
                   envId={envId}
                   scanRequest={securityScanRequest}
@@ -687,6 +776,13 @@ export default function EnvironmentDetailPage(
             <Eye className="size-4" />
           </ActivityIcon>
           <ActivityIcon
+            label="Mobile Simulator"
+            active={activePanel === "simulator"}
+            onClick={() => togglePanel("simulator")}
+          >
+            <Smartphone className="size-4" />
+          </ActivityIcon>
+          <ActivityIcon
             label="Logs"
             active={activePanel === "logs"}
             onClick={() => togglePanel("logs")}
@@ -708,11 +804,11 @@ export default function EnvironmentDetailPage(
             <GitBranch className="size-4" />
           </ActivityIcon>
           <ActivityIcon
-            label="Security scan"
+            label="Workflows"
             active={activePanel === "security"}
             onClick={() => togglePanel("security")}
           >
-            <Shield className="size-4" />
+            <Workflow className="size-4" />
           </ActivityIcon>
           <ActivityIcon
             label="Database"
@@ -770,6 +866,15 @@ export default function EnvironmentDetailPage(
         </nav>
       </div>
 
+      <SpecDialog
+        open={specOpen}
+        onOpenChange={setSpecOpen}
+        workspaceId={id}
+        envId={envId}
+        initialSpec={env.serviceSpec}
+        computeTarget={env.computeTarget ?? "local"}
+        onSaved={load}
+      />
       <ComposeDialog
         open={composeOpen}
         onOpenChange={setComposeOpen}

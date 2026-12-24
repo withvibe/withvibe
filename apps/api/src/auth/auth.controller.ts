@@ -1,39 +1,26 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  Get,
-  HttpCode,
-  HttpStatus,
-  Post,
-  Res,
-  UseGuards,
-} from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Res, UseGuards } from "@nestjs/common";
 import type { Response } from "express";
-import { ZodError } from "zod";
 import { CurrentUser } from "./current-user.decorator";
 import type { AuthUser } from "./jwt.strategy";
 import { JwtAuthGuard } from "./jwt-auth.guard";
 import { AuthService } from "./auth.service";
-import { LoginDto, RegisterDto } from "./dto/auth.dto";
-import { PrismaService } from "../prisma/prisma.service";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { LoginDto, RegisterDto, type LoginInput, type RegisterInput } from "./dto/auth.dto";
 import { DemoProvisionService } from "../demo/demo-provision.service";
 
 @Controller("auth")
 export class AuthController {
   constructor(
     private readonly auth: AuthService,
-    private readonly prisma: PrismaService,
     private readonly demoProvision: DemoProvisionService
   ) {}
 
   @Post("register")
   @HttpCode(HttpStatus.CREATED)
   async register(
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(RegisterDto)) input: RegisterInput,
     @Res({ passthrough: true }) res: Response
   ) {
-    const input = parse(RegisterDto, body);
     const user = await this.auth.register(input);
     // Demo mode: spin up the visitor's isolated workspace + aquarium env now
     // (no-op otherwise). Awaited so the post-register redirect lands them in
@@ -47,11 +34,7 @@ export class AuthController {
 
   @Post("login")
   @HttpCode(HttpStatus.OK)
-  async login(
-    @Body() body: unknown,
-    @Res({ passthrough: true }) res: Response
-  ) {
-    const input = parse(LoginDto, body);
+  async login(@Body(new ZodValidationPipe(LoginDto)) input: LoginInput, @Res({ passthrough: true }) res: Response) {
     const user = await this.auth.login(input);
     const token = this.auth.signSessionToken(user);
     this.auth.setSessionCookie(res, token);
@@ -66,31 +49,7 @@ export class AuthController {
 
   @Get("me")
   @UseGuards(JwtAuthGuard)
-  async me(@CurrentUser() user: AuthUser) {
-    const row = await this.prisma.client.user.findUnique({
-      where: { id: user.id },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        defaultWorkspaceId: true,
-        positions: true,
-        bio: true,
-      },
-    });
-    return row;
-  }
-}
-
-function parse<T>(schema: { parse: (v: unknown) => T }, value: unknown): T {
-  try {
-    return schema.parse(value);
-  } catch (err) {
-    if (err instanceof ZodError) {
-      throw new BadRequestException(
-        err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
-      );
-    }
-    throw err;
+  me(@CurrentUser() user: AuthUser) {
+    return this.auth.sessionProfile(user.id);
   }
 }

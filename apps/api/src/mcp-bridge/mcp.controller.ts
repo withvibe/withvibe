@@ -1,12 +1,4 @@
-import {
-  All,
-  Controller,
-  Headers,
-  Param,
-  Req,
-  Res,
-  UnauthorizedException,
-} from "@nestjs/common";
+import { All, Controller, Headers, Param, Req, Res, UnauthorizedException } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -63,18 +55,10 @@ export class McpController {
 
   // ── built-in in-process servers (existing behavior) ────────────────────
 
-  private async handleBuiltinServer(
-    serverName: string,
-    ctx: McpBridgeCtx,
-    req: Request,
-    res: Response
-  ): Promise<void> {
+  private async handleBuiltinServer(serverName: string, ctx: McpBridgeCtx, req: Request, res: Response): Promise<void> {
     const spec = await this.registry.describeServer(serverName, ctx);
 
-    const mcp = new McpServer(
-      { name: spec.name, version: spec.version },
-      { capabilities: { tools: {} } }
-    );
+    const mcp = new McpServer({ name: spec.name, version: spec.version }, { capabilities: { tools: {} } });
     for (const t of spec.tools) {
       mcp.registerTool(
         t.name,
@@ -115,12 +99,7 @@ export class McpController {
 
   // ── plugin bridge (forwards JSON-RPC to plugin container) ──────────────
 
-  private async handlePluginBridge(
-    serverName: string,
-    ctx: McpBridgeCtx,
-    req: Request,
-    res: Response
-  ): Promise<void> {
+  private async handlePluginBridge(serverName: string, ctx: McpBridgeCtx, req: Request, res: Response): Promise<void> {
     // Reverse the sanitization: find the enabled plugin whose id, after
     // [^a-zA-Z0-9_] → "_", matches the URL segment.
     const sanitized = serverName.slice(PLUGIN_PREFIX.length);
@@ -128,9 +107,7 @@ export class McpController {
       where: { enabled: true, workspaceId: ctx.workspaceId },
       select: { id: true },
     });
-    const match = enabled.find(
-      (p) => p.id.replace(/[^a-zA-Z0-9_]/g, "_") === sanitized
-    );
+    const match = enabled.find((p) => p.id.replace(/[^a-zA-Z0-9_]/g, "_") === sanitized);
     if (!match) {
       res.status(404).json({
         jsonrpc: "2.0",
@@ -161,16 +138,13 @@ export class McpController {
       }
       res.end(upstream.body);
     } catch (err) {
-      this.logger.error(
-        `Plugin MCP bridge (${match.id}) failed: ${err instanceof Error ? err.message : String(err)}`
-      );
+      this.logger.error(`Plugin MCP bridge (${match.id}) failed: ${err instanceof Error ? err.message : String(err)}`);
       if (!res.headersSent) {
         res.status(500).json({
           jsonrpc: "2.0",
           error: {
             code: -32603,
-            message:
-              err instanceof Error ? err.message : "Plugin MCP bridge error",
+            message: err instanceof Error ? err.message : "Plugin MCP bridge error",
           },
           id: null,
         });

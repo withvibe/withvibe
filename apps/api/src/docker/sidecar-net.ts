@@ -30,9 +30,7 @@ export async function apiInContainer(): Promise<boolean> {
   return inContainerCache;
 }
 
-async function containerIpOnWithvibe(
-  containerId: string
-): Promise<string | null> {
+async function containerIpOnWithvibe(containerId: string): Promise<string | null> {
   try {
     const { stdout } = await exec("docker", [
       "inspect",
@@ -49,21 +47,15 @@ async function containerIpOnWithvibe(
 
 /** Best-effort: join a running sidecar to the `withvibe` network. Idempotent. */
 export async function attachToWithvibe(containerId: string): Promise<void> {
-  await exec("docker", ["network", "connect", "withvibe", containerId]).catch(
-    () => {
-      // Already attached, or the network/container is gone — both fine; the
-      // IP lookup that follows is the real source of truth.
-    }
-  );
+  await exec("docker", ["network", "connect", "withvibe", containerId]).catch(() => {
+    // Already attached, or the network/container is gone — both fine; the
+    // IP lookup that follows is the real source of truth.
+  });
 }
 
 async function containerAlive(containerId: string): Promise<boolean> {
   try {
-    const { stdout } = await exec(
-      "docker",
-      ["inspect", "-f", "{{.State.Running}}", containerId],
-      { timeout: 5_000 }
-    );
+    const { stdout } = await exec("docker", ["inspect", "-f", "{{.State.Running}}", containerId], { timeout: 5_000 });
     return stdout.trim() === "true";
   } catch {
     return false;

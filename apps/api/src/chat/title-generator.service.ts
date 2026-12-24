@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import Anthropic from "@anthropic-ai/sdk";
+import { createAnthropicClient } from "../common/anthropic-client";
 import { PrismaService } from "../prisma/prisma.service";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
@@ -16,11 +16,7 @@ export class TitleGeneratorService {
     private readonly prisma: PrismaService
   ) {}
 
-  async generate(opts: {
-    sessionId: string;
-    firstMessage: string;
-    workspaceId: string;
-  }): Promise<void> {
+  async generate(opts: { sessionId: string; firstMessage: string; workspaceId: string }): Promise<void> {
     try {
       // Resolution order matches the chat path: the session owner's personal
       // key (set on /account) wins, then the workspace key, then the server env.
@@ -35,14 +31,10 @@ export class TitleGeneratorService {
         }),
       ]);
       const apiKey =
-        session?.user?.anthropicApiKey?.trim() ||
-        workspace?.anthropicApiKey ||
-        process.env.ANTHROPIC_API_KEY;
+        session?.user?.anthropicApiKey?.trim() || workspace?.anthropicApiKey || process.env.ANTHROPIC_API_KEY;
       if (!apiKey) return;
-      // OAuth tokens aren't supported by the raw SDK — skip silently.
-      if (apiKey.startsWith("sk-ant-oat")) return;
 
-      const client = new Anthropic({ apiKey });
+      const client = createAnthropicClient(apiKey);
       const response = await client.messages.create({
         model: "claude-haiku-4-5-20251001",
         max_tokens: 30,
@@ -64,11 +56,7 @@ export class TitleGeneratorService {
       });
 
       const text = response.content
-        .map((b) =>
-          (b as { type: string; text?: string }).type === "text"
-            ? (b as { text?: string }).text || ""
-            : ""
-        )
+        .map((b) => ((b as { type: string; text?: string }).type === "text" ? (b as { text?: string }).text || "" : ""))
         .join("")
         .trim()
         .replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, "")
@@ -92,8 +80,7 @@ export class TitleGeneratorService {
         !!fallback &&
         (current.title === fallback ||
           current.title === fallback.slice(0, 42).trimEnd() + "…" ||
-          (current.title &&
-            fallback.startsWith(current.title.replace(/…$/, ""))));
+          (current.title && fallback.startsWith(current.title.replace(/…$/, ""))));
 
       if (!isFallback) return;
 

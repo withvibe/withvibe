@@ -1,5 +1,6 @@
 import { Injectable } from "@nestjs/common";
-import { execFile } from "child_process";
+import { execFile, spawn, type ChildProcessByStdio } from "child_process";
+import type { Readable } from "stream";
 import { promisify } from "util";
 import { ensureEnvDir } from "../common/repo-base-dir";
 import { EnvCloneService } from "../env-clones/env-clone.service";
@@ -11,8 +12,7 @@ const exec = promisify(execFile);
 // Tag follows the install's WITHVIBE_VERSION (set by `withvibe init` from
 // the bundle's bundle.json). Falls back to :latest for from-source installs.
 const RUNNER_IMAGE =
-  process.env.CLAUDE_RUNNER_IMAGE ||
-  `withvibe-claude-runner:${process.env.WITHVIBE_VERSION || "latest"}`;
+  process.env.CLAUDE_RUNNER_IMAGE || `withvibe-claude-runner:${process.env.WITHVIBE_VERSION || "latest"}`;
 
 export type RunnerStatus =
   | { state: "missing"; imagePresent: boolean }
@@ -49,17 +49,13 @@ export class ClaudeRunnerService {
     try {
       const { stdout } = await exec(
         "docker",
-        [
-          "network",
-          "ls",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-          "--format",
-          "{{.Name}}",
-        ],
+        ["network", "ls", "--filter", `label=com.docker.compose.project=${project}`, "--format", "{{.Name}}"],
         { timeout: 5_000 }
       );
-      const first = stdout.trim().split("\n").find((n) => n.trim().length > 0);
+      const first = stdout
+        .trim()
+        .split("\n")
+        .find((n) => n.trim().length > 0);
       return first ?? null;
     } catch {
       return null;
@@ -68,11 +64,9 @@ export class ClaudeRunnerService {
 
   async isImagePresent(): Promise<boolean> {
     try {
-      const { stdout } = await exec(
-        "docker",
-        ["image", "inspect", RUNNER_IMAGE, "--format", "{{.Id}}"],
-        { timeout: 5_000 }
-      );
+      const { stdout } = await exec("docker", ["image", "inspect", RUNNER_IMAGE, "--format", "{{.Id}}"], {
+        timeout: 5_000,
+      });
       return stdout.trim().length > 0;
     } catch {
       return false;
@@ -84,17 +78,13 @@ export class ClaudeRunnerService {
     try {
       const { stdout } = await exec(
         "docker",
-        [
-          "ps",
-          "-a",
-          "--filter",
-          `name=^${this.containerName(envId)}$`,
-          "--format",
-          "{{.ID}}\t{{.State}}",
-        ],
+        ["ps", "-a", "--filter", `name=^${this.containerName(envId)}$`, "--format", "{{.ID}}\t{{.State}}"],
         { timeout: 5_000 }
       );
-      const line = stdout.trim().split("\n").find((l) => l.trim().length > 0);
+      const line = stdout
+        .trim()
+        .split("\n")
+        .find((l) => l.trim().length > 0);
       if (!line) return { state: "missing", imagePresent };
       const [containerId, state] = line.split("\t");
       if (state === "running") {
@@ -131,9 +121,7 @@ export class ClaudeRunnerService {
     // If there's a stopped/created container, remove it first — bind mounts
     // or network membership may be stale (e.g. user tore down compose).
     if (current.state === "exited" || current.state === "created") {
-      await exec("docker", ["rm", "-f", name], { timeout: 10_000 }).catch(
-        () => undefined
-      );
+      await exec("docker", ["rm", "-f", name], { timeout: 10_000 }).catch(() => undefined);
     }
 
     const envDir = this.envClones.envDir(workspaceId, envId);
@@ -159,9 +147,7 @@ export class ClaudeRunnerService {
     }
     args.push(RUNNER_IMAGE);
 
-    this.logger.info(
-      `[runner] starting container ${name} (network=${network ?? "none"}, mount=${envDir})`
-    );
+    this.logger.info(`[runner] starting container ${name} (network=${network ?? "none"}, mount=${envDir})`);
     try {
       await exec("docker", args, { timeout: 30_000 });
     } catch (err) {
@@ -175,9 +161,7 @@ export class ClaudeRunnerService {
         timeout: 10_000,
       });
     } catch (err) {
-      await exec("docker", ["rm", "-f", name], { timeout: 10_000 }).catch(
-        () => undefined
-      );
+      await exec("docker", ["rm", "-f", name], { timeout: 10_000 }).catch(() => undefined);
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`Runner started but health check failed: ${msg}`);
     }
@@ -185,11 +169,43 @@ export class ClaudeRunnerService {
     return name;
   }
 
+  /**
+   * Run a command inside the env's runner container, streaming stdout/stderr.
+   * This is the chat engine's exec seam: the engine decides WHAT to run
+   * (the `claude` argv, env vars, workdir) and this method owns HOW it is
+   * transported into the sandbox — `docker exec` here; a Fargate runner
+   * variant will carry the same argv over an ECS ExecuteCommand session.
+   *
+   * Transport details owned here, not by callers:
+   *   - Claude Code refuses --dangerously-skip-permissions / bypassPermissions
+   *     as root, so we exec as the host api's uid/gid — the bind mount already
+   *     has those owners and the host uid maps 1:1 into the container.
+   *   - stdin is ignored; abort = SIGTERM to the returned child (docker exec
+   *     proxies it through, the inner process exits, stdout closes).
+   */
+  execStream(
+    envId: string,
+    opts: {
+      argv: string[];
+      env?: Record<string, string>;
+      cwd?: string;
+    }
+  ): ChildProcessByStdio<null, Readable, Readable> {
+    const name = this.containerName(envId);
+    const uid = process.getuid?.() ?? 0;
+    const gid = process.getgid?.() ?? 0;
+    const args = ["exec", "-i", "--user", `${uid}:${gid}`];
+    for (const [k, v] of Object.entries(opts.env ?? {})) {
+      args.push("-e", `${k}=${v}`);
+    }
+    args.push("-w", opts.cwd ?? "/workspace", name, ...opts.argv);
+    this.logger.info(`[runner] exec in ${name}: ${opts.argv[0]} (cwd=${opts.cwd ?? "/workspace"})`);
+    return spawn("docker", args, { stdio: ["ignore", "pipe", "pipe"] });
+  }
+
   async stop(envId: string): Promise<void> {
     const name = this.containerName(envId);
-    await exec("docker", ["rm", "-f", name], { timeout: 15_000 }).catch(
-      () => undefined
-    );
+    await exec("docker", ["rm", "-f", name], { timeout: 15_000 }).catch(() => undefined);
   }
 
   /** Bind the runner to the (now-existing) compose network if it wasn't there. */
@@ -210,9 +226,7 @@ export class ClaudeRunnerService {
   //   - "running" → claude_code path is healthy
   //   - "missing" / "exited" / "created" → need to ensureRunning
   //   - "image_missing" → build the image (banner link to docs)
-  async uiStatus(envId: string): Promise<
-    "running" | "stopped" | "image_missing"
-  > {
+  async uiStatus(envId: string): Promise<"running" | "stopped" | "image_missing"> {
     const s = await this.status(envId);
     if (!s.imagePresent) return "image_missing";
     if (s.state === "running") return "running";

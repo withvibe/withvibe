@@ -1,25 +1,12 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { readFile } from "fs/promises";
 import path from "path";
 import { PrismaService } from "../prisma/prisma.service";
 import { StorageService } from "../storage/storage.service";
 import { ConfigService } from "@nestjs/config";
 import { PortAllocatorService } from "../ports/port-allocator.service";
-import {
-  TemplateVariable,
-  parseTemplateServices,
-  parseTemplateVariables,
-} from "./template.types";
-import {
-  rebaseBuildPaths,
-  rewriteComposeForSubdomain,
-  readTcpExposed,
-  injectPublishedPort,
-} from "./compose-rewriter";
+import { TemplateVariable, parseTemplateServices, parseTemplateVariables } from "./template.types";
+import { rebaseBuildPaths, rewriteComposeForSubdomain, readTcpExposed, injectPublishedPort } from "./compose-rewriter";
 import { AgentVariableBinderService } from "./agent-variable-binder.service";
 import { SecretsService } from "../workspaces/secrets.service";
 import { EnvCloneService } from "../env-clones/env-clone.service";
@@ -30,8 +17,8 @@ import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 const INTERPOLATION_RE = /\$\{([A-Z][A-Z0-9_]*)\}/g;
 
 export type MaterializeResult = {
-  composeFile: string;                    // raw yaml, with ${VAR} left intact so `docker compose` reads `.env`
-  resolvedVars: Record<string, string>;   // what got written to `.env`
+  composeFile: string; // raw yaml, with ${VAR} left intact so `docker compose` reads `.env`
+  resolvedVars: Record<string, string>; // what got written to `.env`
   allocatedPorts: Record<string, number>; // subset — the ones PortAllocator assigned
 };
 
@@ -48,7 +35,7 @@ export type BundleAsset = {
 // machine and substitutes them into the compose at materialize time.
 export type LocalBundleFromTemplate = {
   kind: "template";
-  composeFile: string;                   // raw, with ${VAR} placeholders
+  composeFile: string; // raw, with ${VAR} placeholders
   // Vars already resolvable without touching user-machine state. Covers
   // user-input (from env.templateVars), secret (from API process env),
   // default, and reserved (PUBLIC_HOST=localhost).
@@ -120,13 +107,8 @@ export class TemplateMaterializerService {
    * allowlist the env (by id) or its template (by id or slug). Optional
    * WITHVIBE_TCP_BIND pins the publish to one host interface (e.g. a VPN IP)
    * instead of all interfaces. Fail-closed: unauthorized → no port published. */
-  private tcpExposeAllowed(
-    envId: string,
-    templateId: string,
-    templateSlug: string
-  ): boolean {
-    if (!(this.config.get<string>("WITHVIBE_TCP_EXPOSE") || "").trim())
-      return false;
+  private tcpExposeAllowed(envId: string, templateId: string, templateSlug: string): boolean {
+    if (!(this.config.get<string>("WITHVIBE_TCP_EXPOSE") || "").trim()) return false;
     const csv = (name: string): Set<string> =>
       new Set(
         (this.config.get<string>(name) || "")
@@ -170,7 +152,7 @@ export class TemplateMaterializerService {
       where: { id: args.templateId },
       include: {
         assets: true,
-        repos: { include: { repo: { select: { name: true } } } },
+        repos: { include: { repo: { include: { clone: true } } } },
       },
     });
     if (!tpl || tpl.workspaceId !== args.workspaceId) {
@@ -189,19 +171,30 @@ export class TemplateMaterializerService {
         );
       }
       const repoName = tpl.repos[0].repo.name;
-      const clonePath = this.envClones.envClonePath(
-        args.workspaceId,
-        args.envId,
-        repoName
-      );
-      const composePath = path.join(clonePath, "docker-compose.yml");
-      try {
-        sourceComposeYaml = await readFile(composePath, "utf8");
-      } catch (err) {
+      // Normally the env's own clone, which env-create makes synchronously for
+      // exactly this reason. A sandbox env has no host clone — it clones
+      // inside the task — so fall back to the workspace's source clone, which
+      // exists for every repo regardless of where the env runs.
+      const candidates = [
+        this.envClones.envClonePath(args.workspaceId, args.envId, repoName),
+        tpl.repos[0].repo.clone?.localPath ?? null,
+      ].filter((p): p is string => Boolean(p));
+
+      let found: string | null = null;
+      for (const dir of candidates) {
+        const composePath = path.join(dir, "docker-compose.yml");
+        try {
+          sourceComposeYaml = await readFile(composePath, "utf8");
+          found = composePath;
+          break;
+        } catch {
+          // Try the next candidate; the error below names them all.
+        }
+      }
+      if (!found) {
         throw new BadRequestException(
           `Template "${tpl.slug}" expects ${repoName}/docker-compose.yml, ` +
-            `but it could not be read at ${composePath}: ` +
-            (err instanceof Error ? err.message : String(err))
+            `but it could not be read from any of: ${candidates.join(", ")}`
         );
       }
       // The repo's compose was authored to be run from the repo root. Once
@@ -227,18 +220,14 @@ export class TemplateMaterializerService {
     const subdomainMode = env?.routingMode === "subdomain";
     const baseDomain = env?.routingBaseDomain?.trim() || null;
     if (subdomainMode && !baseDomain) {
-      throw new BadRequestException(
-        "Env routingMode is 'subdomain' but routingBaseDomain is not set"
-      );
+      throw new BadRequestException("Env routingMode is 'subdomain' but routingBaseDomain is not set");
     }
 
     const variables = parseTemplateVariables(tpl.variables);
 
     // Port allocation is only meaningful in port mode — subdomain mode publishes
     // no host ports, so reserving them would waste the pool.
-    const portKeys = subdomainMode
-      ? []
-      : variables.filter((v) => v.kind === "system-port").map((v) => v.key);
+    const portKeys = subdomainMode ? [] : variables.filter((v) => v.kind === "system-port").map((v) => v.key);
     const allocatedPorts = await this.ports.allocate(args.envId, portKeys);
 
     // In subdomain mode we don't allocate host ports. Services talk to each
@@ -249,9 +238,7 @@ export class TemplateMaterializerService {
     // missing so interpolation doesn't hard-fail on a stray reference.
     const varsToResolve: TemplateVariable[] = subdomainMode
       ? variables.map((v) =>
-          v.kind === "system-port"
-            ? { ...v, kind: "default", defaultValue: v.defaultValue ?? "" }
-            : v
+          v.kind === "system-port" ? { ...v, kind: "default", defaultValue: v.defaultValue ?? "" } : v
         )
       : variables;
 
@@ -286,22 +273,12 @@ export class TemplateMaterializerService {
     if (tcpServices.length > 0) {
       const names = tcpServices.map((t) => t.service).join(", ");
       if (this.tcpExposeAllowed(args.envId, tpl.id, tpl.slug)) {
-        const bindIp =
-          (this.config.get<string>("WITHVIBE_TCP_BIND") || "").trim() ||
-          undefined;
+        const bindIp = (this.config.get<string>("WITHVIBE_TCP_BIND") || "").trim() || undefined;
         const host = this.config.get<string>("PUBLIC_HOST") || "localhost";
         for (const { service, containerPort } of tcpServices) {
           const key = `tcp_${service}`;
-          const { [key]: hostPort } = await this.ports.allocate(args.envId, [
-            key,
-          ]);
-          composeToWrite = injectPublishedPort(
-            composeToWrite,
-            service,
-            hostPort,
-            containerPort,
-            bindIp
-          );
+          const { [key]: hostPort } = await this.ports.allocate(args.envId, [key]);
+          composeToWrite = injectPublishedPort(composeToWrite, service, hostPort, containerPort, bindIp);
           allocatedPorts[key] = hostPort;
           this.logger.info(
             `Env ${args.envId} TCP-exposed ${service}: ` +
@@ -319,9 +296,7 @@ export class TemplateMaterializerService {
     }
 
     const reserved = this.reservedVars();
-    const workspaceSecrets = await this.secrets.loadForMaterialization(
-      args.workspaceId
-    );
+    const workspaceSecrets = await this.secrets.loadForMaterialization(args.workspaceId);
 
     // Reserved vars are spread LAST so orchestrator values always win — even
     // if a bypass somehow smuggled a reserved key into `variables`. Parse-time
@@ -340,9 +315,7 @@ export class TemplateMaterializerService {
     // Agent pass: for variables the deterministic resolver left empty, ask
     // Claude to propose values from the compose + env context + the var's
     // description. Silent on failure; materialization is never blocked.
-    const emptyVars = varsToResolve.filter(
-      (v) => !(v.key in reserved) && (resolvedVars[v.key] ?? "") === ""
-    );
+    const emptyVars = varsToResolve.filter((v) => !(v.key in reserved) && (resolvedVars[v.key] ?? "") === "");
     this.logger.info(
       `Env ${args.envId} deterministic resolution: ${varsToResolve.length} vars, ` +
         `${emptyVars.length} empty → [${emptyVars.map((v) => v.key).join(", ")}]`
@@ -365,19 +338,9 @@ export class TemplateMaterializerService {
       }
     }
 
-    await this.storage.writeFile(
-      args.workspaceId,
-      args.envId,
-      ".env",
-      this.renderDotEnv(resolvedVars)
-    );
+    await this.storage.writeFile(args.workspaceId, args.envId, ".env", this.renderDotEnv(resolvedVars));
 
-    await this.storage.writeFile(
-      args.workspaceId,
-      args.envId,
-      "docker-compose.yml",
-      composeToWrite
-    );
+    await this.storage.writeFile(args.workspaceId, args.envId, "docker-compose.yml", composeToWrite);
 
     // Persist deterministic per-service URLs so the UI can show them before
     // the container even starts. Port-mode envs leave this null and keep
@@ -395,19 +358,12 @@ export class TemplateMaterializerService {
       // we hand the path to the storage provider.
       const target = path.posix.normalize(asset.path);
       if (target.startsWith("../") || path.isAbsolute(target)) {
-        throw new BadRequestException(
-          `Template asset path escapes env dir: ${asset.path}`
-        );
+        throw new BadRequestException(`Template asset path escapes env dir: ${asset.path}`);
       }
       const content = asset.isTemplate
         ? this.interpolate(asset.content, resolvedVars, `asset:${asset.path}`)
         : asset.content;
-      await this.storage.writeFile(
-        args.workspaceId,
-        args.envId,
-        target,
-        content
-      );
+      await this.storage.writeFile(args.workspaceId, args.envId, target, content);
     }
 
     // Surface freshly written files into the env clone so the DevOps agent and
@@ -455,17 +411,13 @@ export class TemplateMaterializerService {
     }
 
     const variables = parseTemplateVariables(tpl.variables);
-    const portKeys = variables
-      .filter((v) => v.kind === "system-port")
-      .map((v) => v.key);
+    const portKeys = variables.filter((v) => v.kind === "system-port").map((v) => v.key);
 
     // Resolve everything EXCEPT system-port. The CLI allocates those locally
     // then writes .env itself. We still include the system-port keys as
     // placeholders so the CLI knows the full set of vars to render.
     const nonPortVars = variables.filter((v) => v.kind !== "system-port");
-    const workspaceSecrets = await this.secrets.loadForMaterialization(
-      args.workspaceId
-    );
+    const workspaceSecrets = await this.secrets.loadForMaterialization(args.workspaceId);
     const resolvedVars: Record<string, string> = {
       ...this.resolveVariables(nonPortVars, {
         userVars: args.userVars,
@@ -520,8 +472,7 @@ export class TemplateMaterializerService {
             out[v.key] = v.defaultValue;
           } else if (v.required) {
             throw new BadRequestException(
-              `Missing required input for template variable "${v.key}"` +
-                (v.label ? ` (${v.label})` : "")
+              `Missing required input for template variable "${v.key}"` + (v.label ? ` (${v.label})` : "")
             );
           } else {
             out[v.key] = "";
@@ -552,9 +503,7 @@ export class TemplateMaterializerService {
         }
         case "default": {
           if (typeof v.defaultValue !== "string") {
-            throw new Error(
-              `Template variable "${v.key}" kind=default has no defaultValue`
-            );
+            throw new Error(`Template variable "${v.key}" kind=default has no defaultValue`);
           }
           out[v.key] = v.defaultValue;
           break;
@@ -605,24 +554,14 @@ export class TemplateMaterializerService {
   }
 
   private quoteDotEnvValue(v: string): string {
-    const escaped = v
-      .replace(/\\/g, "\\\\")
-      .replace(/"/g, '\\"')
-      .replace(/\n/g, "\\n")
-      .replace(/\r/g, "\\r");
+    const escaped = v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r");
     return `"${escaped}"`;
   }
 
-  private interpolate(
-    body: string,
-    vars: Record<string, string>,
-    where: string
-  ): string {
+  private interpolate(body: string, vars: Record<string, string>, where: string): string {
     return body.replace(INTERPOLATION_RE, (_, key: string) => {
       if (!(key in vars)) {
-        throw new BadRequestException(
-          `Unknown template variable "${key}" referenced in ${where}`
-        );
+        throw new BadRequestException(`Unknown template variable "${key}" referenced in ${where}`);
       }
       return vars[key];
     });

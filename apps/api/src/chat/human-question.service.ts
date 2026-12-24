@@ -1,15 +1,29 @@
 import { Injectable } from "@nestjs/common";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+
+/** HumanQuestion.status is a plain String column — this is its closed set. */
+export const HumanQuestionStatus = { Pending: "pending", Answered: "answered", Dismissed: "dismissed" } as const;
+export type HumanQuestionStatus = (typeof HumanQuestionStatus)[keyof typeof HumanQuestionStatus];
+
+/** Typed domain failures — the HTTP edge maps these to statuses (no message sniffing). */
+export class QuestionNotFoundError extends Error {
+  constructor() {
+    super("Question not found");
+  }
+}
+export class QuestionClosedError extends Error {
+  constructor() {
+    super("Question already closed");
+  }
+}
+export class QuestionEmptyAnswerError extends Error {
+  constructor() {
+    super("Answer cannot be empty");
+  }
+}
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 
 const ASK_HUMAN_SHAPE = {
   question: z
@@ -60,7 +74,7 @@ export class HumanQuestionService {
             sessionId: opts.sessionId,
             envId: opts.envId,
             question: input.question,
-            status: "pending",
+            status: HumanQuestionStatus.Pending,
           },
         });
         return {
@@ -93,9 +107,7 @@ export class HumanQuestionService {
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 
@@ -121,7 +133,7 @@ export class HumanQuestionService {
 
   async pendingCount(userId: string, workspaceId: string): Promise<number> {
     return this.prisma.client.humanQuestion.count({
-      where: { askedOfUserId: userId, workspaceId, status: "pending" },
+      where: { askedOfUserId: userId, workspaceId, status: HumanQuestionStatus.Pending },
     });
   }
 
@@ -133,7 +145,7 @@ export class HumanQuestionService {
   async answer(userId: string, questionId: string, answer: string) {
     const trimmed = answer.trim();
     if (trimmed.length < 1) {
-      throw new Error("Answer cannot be empty");
+      throw new QuestionEmptyAnswerError();
     }
     const q = await this.prisma.client.humanQuestion.findUnique({
       where: { id: questionId },
@@ -147,10 +159,10 @@ export class HumanQuestionService {
       },
     });
     if (!q || q.askedOfUserId !== userId) {
-      throw new Error("Question not found");
+      throw new QuestionNotFoundError();
     }
-    if (q.status !== "pending") {
-      throw new Error("Question already closed");
+    if (q.status !== HumanQuestionStatus.Pending) {
+      throw new QuestionClosedError();
     }
 
     // Mark answered + spawn a MemberMemory so the asking agent picks it up.
@@ -159,17 +171,12 @@ export class HumanQuestionService {
         where: { id: questionId },
         data: {
           answer: trimmed,
-          status: "answered",
+          status: HumanQuestionStatus.Answered,
           answeredAt: new Date(),
         },
       });
 
-      const slug = await this.uniqueMemorySlug(
-        tx,
-        userId,
-        q.workspaceId,
-        q.question
-      );
+      const slug = await this.uniqueMemorySlug(tx, userId, q.workspaceId, q.question);
       await tx.memberMemory.create({
         data: {
           userId,
@@ -192,12 +199,12 @@ export class HumanQuestionService {
       select: { askedOfUserId: true, status: true },
     });
     if (!q || q.askedOfUserId !== userId) {
-      throw new Error("Question not found");
+      throw new QuestionNotFoundError();
     }
-    if (q.status !== "pending") return { ok: true };
+    if (q.status !== HumanQuestionStatus.Pending) return { ok: true };
     await this.prisma.client.humanQuestion.update({
       where: { id: questionId },
-      data: { status: "dismissed", answeredAt: new Date() },
+      data: { status: HumanQuestionStatus.Dismissed, answeredAt: new Date() },
     });
     return { ok: true };
   }

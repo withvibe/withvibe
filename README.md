@@ -1,13 +1,13 @@
 # WithVibe
 
-**The open-source AI workspace where your whole team ships to your codebase**
-
-Product, design, QA, support and engineering build together in isolated sandboxes with shared AI agents. Automated review, security and QA gates check every pull request before engineering merges. Self-host on your laptop, Kubernetes, or AWS (AGPL-3.0).
+**A self-hosted, shared AI environment for R&D teams.**
+A teammate spins up an isolated env with one click, vibe-codes with AI,
+shares it with the team, and ships once automated agent checks and human
+review pass.
 
 🌐 **[withvibe.dev](https://withvibe.dev)** &nbsp;·&nbsp;
 📦 **[CLI on npm](https://www.npmjs.com/package/withvibe)** &nbsp;·&nbsp;
 📖 **[Docs](https://withvibe.dev/docs)** &nbsp;·&nbsp;
-⚖️ **[vs LightSprint](https://withvibe.dev/alternatives/lightsprint)** &nbsp;·&nbsp;
 ✉️ **[Contact](https://withvibe.dev/contact)**
 
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
@@ -16,7 +16,6 @@ Product, design, QA, support and engineering build together in isolated sandboxe
 [![pnpm](https://img.shields.io/badge/pnpm-%E2%89%A59-orange.svg)](https://pnpm.io)
 [![Website](https://img.shields.io/badge/website-withvibe.dev-7c3aed.svg)](https://withvibe.dev)
 
-![WithVibe environment: create an isolated sandbox, ask the AI for a change, and watch the live preview update](assets/hero-live-preview.gif)
 
 ## Try it in 30 seconds
 
@@ -26,45 +25,34 @@ withvibe doctor               # sanity-check your machine
 withvibe init -y              # one-click install + start
 ```
 
-When `init` finishes, it prints the URL — open it, sign in, and add your
-Anthropic API key in Settings if it is not already set. For options and
-details, see the [CLI README](https://github.com/withvibe/withvibe-cli) and
-the [quickstart](https://withvibe.dev/docs/quickstart).
+When `init` finishes, it prints the URL — open it, sign in, you're running.
+For options and details, see the [CLI README](https://github.com/withvibe/withvibe-cli).
 
-Laptop + Docker is the documented install path in this repo. The product
-also targets Kubernetes and AWS; see [withvibe.dev](https://withvibe.dev)
-and the [self-host docs](https://withvibe.dev/docs/self-host).
-
-## How it works
-
-1. **Create a sandbox.** One click clones your real repository into an isolated environment with its own branch, services, and live preview.
-2. **Build together.** Product, design, QA, support, and engineering share the same AI session and steer the agent in that sandbox.
-3. **Open a pull request.** Work stays on a branch. Request review when the change is ready.
-4. **Gates run, engineering merges.** Security, code review, tests, and policy agents check the pull request. Engineering still merges.
+## Flow
 
 ```mermaid
 flowchart TD
-    A([Team member has an idea]) --> B[Spin up an isolated sandbox]
-    B --> C[Build with shared AI agents]
-    C --> D[Share the sandbox with the team]
-    D --> E[Teammates join the same session and review]
+    A([💡 Team member has an idea]) --> B[🖱️ One click — spin up an isolated env]
+    B --> C[🤖 Vibe-code with AI]
+    C --> D[👥 Share the env with the team]
+    D --> E[Teammates join the same AI session & review]
     E --> F{Human approval?}
     F -->|Needs work| C
-    F -->|Approved| G[Open a pull request]
+    F -->|Approved| G[Pre-production agent gate]
 
-    subgraph GATE [Automated review gates]
+    subgraph GATE [🛡️ Automated agent gate]
         direction LR
-        H[Security review]
-        I[Code review]
-        J[QA / tests]
-        K[Policy]
+        H[🔒 Security review]
+        I[🔍 Code review]
+        J[🧪 Test & quality]
+        K[📋 Policy / compliance]
     end
 
     G --> H & I & J & K
     H & I & J & K --> L{All checks pass?}
 
     L -->|Flagged| C
-    L -->|Clean pass| M([Engineering merges])
+    L -->|Clean pass| M([🚀 Deploy to production])
 
     classDef start fill:#1e90ff,stroke:#0a0a0a,color:#ffffff;
     classDef ship fill:#22c55e,stroke:#0a0a0a,color:#ffffff;
@@ -74,39 +62,15 @@ flowchart TD
     class F,L decision;
 ```
 
-## Why WithVibe
 
-**Vs IDE-only AI tools** (Cursor, Claude Code, Codex, Windsurf). Those agents
-help one developer in an editor or terminal. WithVibe is the shared workspace
-around that work: each teammate gets an isolated sandbox with a running
-preview and a shared AI agent, and changes land as pull requests on your
-repository.
+## The idea
 
-**Vs closed-source cloud workspaces** (for example LightSprint). Those
-products cover a similar team loop — sandboxes, shared agents, engineering
-approval — as hosted SaaS. WithVibe is open source under the AGPL-3.0. You
-can read the review gates, run the stack yourself, and keep code, prompts,
-and session history on infrastructure you control.
+- **One click to start.** No infra setup — the team member gets an isolated env seeded with the existing code.
+- **Vibecode with AI.** The AI is the primary collaborator inside the env.
+- **Share, don't fork.** The env is shared with the team; anyone can jump in and interact with the same AI session.
+- **Automated gate before prod.** Once humans approve, specialist agents (security, code review, tests, policy) run as a final gate. Anything flagged loops back to the env.
+- **Ship.** Clean pass → merge to main → production.
 
-Details: [withvibe.dev](https://withvibe.dev) ·
-[docs](https://withvibe.dev/docs) ·
-[WithVibe vs LightSprint](https://withvibe.dev/alternatives/lightsprint)
-
-## FAQ
-
-**What is WithVibe?**  
-An open-source AI workspace where the whole product team ships to an existing
-codebase. Teammates work in isolated sandboxes with shared AI agents; review,
-security, and QA gates check every pull request before engineering merges.
-
-**Is WithVibe open source and self-hostable?**  
-Yes. This server stack is AGPL-3.0. Self-host on a laptop, Kubernetes, or AWS.
-The documented CLI install runs locally with Docker.
-
-**Which models and git hosts does it use?**  
-Claude today, with your Anthropic API key. Repositories clone from GitHub
-with a deployment or per-workspace token. See the
-[FAQ](https://withvibe.dev/docs/faq) for the current model list.
 
 ## Repository layout
 
@@ -222,17 +186,13 @@ server forwards the user's session cookie to NestJS over a same-origin path.
 
 - 🌐 **Website / product:** <https://withvibe.dev>
 - 📖 **Documentation:** <https://withvibe.dev/docs>
-- ⚖️ **WithVibe vs LightSprint:** <https://withvibe.dev/alternatives/lightsprint>
 - 🏛️ **Architecture overview:** [docs/architecture.md](docs/architecture.md)
-- 💬 **GitHub Discussions:** <https://github.com/withvibe/withvibe/discussions>
-- 💬 **Discord:** <https://discord.gg/sByykg4nHa>
 - ✉️ **Contact / commercial licensing:** <https://withvibe.dev/contact>
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). For security issues, see
-[SECURITY.md](SECURITY.md). Community standards:
-[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+[SECURITY.md](SECURITY.md).
 
 ## License
 

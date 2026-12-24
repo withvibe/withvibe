@@ -8,8 +8,7 @@ export const CLI_AUTH_CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 /** Mint a fresh CLI bearer token + the sha256 hash we persist. */
 export function generateCliToken(): { secret: string; hash: string } {
-  const secret =
-    TOKEN_PREFIX + crypto.randomBytes(SECRET_BYTES).toString("base64url");
+  const secret = TOKEN_PREFIX + crypto.randomBytes(SECRET_BYTES).toString("base64url");
   const hash = crypto.createHash("sha256").update(secret).digest("hex");
   return { secret, hash };
 }

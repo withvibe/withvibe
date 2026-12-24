@@ -1,15 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 
 export type EnvKnowledgeRow = {
   slug: string;
@@ -22,11 +15,7 @@ const SAVE_ENV_KNOWLEDGE_DESCRIPTION =
   "Save a fact that applies ONLY to THIS env — not to other envs in the workspace. The test: if a teammate opens a different env tomorrow, would this fact still apply? If YES, you have the wrong tool — use save_workspace_knowledge instead.\n\nUSE for things like:\n- 'Postgres in this env runs on host port 5434.'\n- 'This env's docker-compose needs CHOKIDAR_USEPOLLING=true on macOS.'\n- 'The /api service in this env points at a staging DB snapshot.'\n\nDO NOT USE for:\n- Team-wide rules or facts → save_workspace_knowledge.\n- Behavior rules about yourself (an agent/clone) → save_skill.\n- Personal notes about the speaker → save_member_memory.\n\nCall proactively once the env-specific test passes. Don't save anything private to the speaker (credentials, personal opinions).";
 
 const SAVE_ENV_KNOWLEDGE_SHAPE = {
-  title: z
-    .string()
-    .min(3)
-    .max(100)
-    .describe("Short human-readable title, 3-10 words."),
+  title: z.string().min(3).max(100).describe("Short human-readable title, 3-10 words."),
   description: z
     .string()
     .min(10)
@@ -34,12 +23,7 @@ const SAVE_ENV_KNOWLEDGE_SHAPE = {
     .describe(
       "One-to-two sentence hook describing WHEN this fact is relevant — future assistants use this to decide if the knowledge applies."
     ),
-  content: z
-    .string()
-    .min(10)
-    .describe(
-      "Markdown body of the fact itself — the actual note, decision, or detail."
-    ),
+  content: z.string().min(10).describe("Markdown body of the fact itself — the actual note, decision, or detail."),
 };
 
 /**
@@ -132,9 +116,7 @@ export class EnvKnowledgeService {
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 }

@@ -56,9 +56,7 @@ export class SlackService {
    */
   async testAppToken(appToken: string): Promise<void> {
     if (!appToken.startsWith("xapp-")) {
-      throw new Error(
-        "App-level tokens start with `xapp-`. The bot token (`xoxb-`) goes in the other field."
-      );
+      throw new Error("App-level tokens start with `xapp-`. The bot token (`xoxb-`) goes in the other field.");
     }
     const client = new WebClient(appToken);
     try {
@@ -122,9 +120,7 @@ export class SlackService {
     if (params.threadTs) args.thread_ts = params.threadTs;
     if (params.title) args.title = params.title;
     try {
-      await client.files.uploadV2(
-        args as unknown as Parameters<typeof client.files.uploadV2>[0]
-      );
+      await client.files.uploadV2(args as unknown as Parameters<typeof client.files.uploadV2>[0]);
     } catch (err) {
       throw new Error(friendlySlackError(err, "Slack file upload failed"));
     }
@@ -162,10 +158,7 @@ export class SlackService {
    * connected for this workspace, or when the user has no matching Slack
    * account.
    */
-  async resolveMemberSlackId(params: {
-    workspaceId: string;
-    userId: string;
-  }): Promise<string | null> {
+  async resolveMemberSlackId(params: { workspaceId: string; userId: string }): Promise<string | null> {
     const user = await this.prisma.client.user.findUnique({
       where: { id: params.userId },
       select: { id: true, email: true, slackUserId: true },

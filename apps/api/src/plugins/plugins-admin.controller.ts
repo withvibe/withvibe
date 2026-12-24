@@ -13,51 +13,22 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { z, ZodError } from "zod";
 import { CliOrJwtAuthGuard } from "../auth/cli-or-jwt-auth.guard";
 import { CurrentUser } from "../auth/current-user.decorator";
 import type { AuthUser } from "../auth/jwt.strategy";
 import { WorkspaceAccessService } from "../common/workspace-access.service";
 import { PluginsService } from "./plugins.service";
-
-const InstallBody = z.object({
-  manifestText: z.string().min(1),
-});
-const InstallFromUrlBody = z.object({
-  manifestUrl: z.string().url(),
-});
-const InstallFromMarketplaceBody = z.object({
-  slug: z
-    .string()
-    .min(3)
-    .max(120)
-    .regex(/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/),
-  version: z.string().min(1).max(40).optional(),
-});
-// PATCH accepts either field; at least one must be present. Lets admins
-// flip the per-env default without touching `enabled` (and vice-versa).
-const PatchBody = z
-  .object({
-    enabled: z.boolean().optional(),
-    defaultEnabledInEnv: z.boolean().optional(),
-  })
-  .refine(
-    (v) => v.enabled !== undefined || v.defaultEnabledInEnv !== undefined,
-    { message: "Pass at least one of: enabled, defaultEnabledInEnv" }
-  );
-
-function parseBody<T>(schema: { parse: (v: unknown) => T }, value: unknown): T {
-  try {
-    return schema.parse(value);
-  } catch (err) {
-    if (err instanceof ZodError) {
-      throw new BadRequestException(
-        err.issues.map((i) => i.message).join("; ")
-      );
-    }
-    throw err;
-  }
-}
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import {
+  installFromMarketplaceSchema,
+  installFromUrlSchema,
+  installPluginSchema,
+  patchPluginSchema,
+  type InstallFromMarketplaceDto,
+  type InstallFromUrlDto,
+  type InstallPluginDto,
+  type PatchPluginDto,
+} from "./dto/plugin.dto";
 
 // Plugins are installed per-workspace: each row is scoped to a workspace and
 // only that workspace's admins may install/update/uninstall. The deployment-
@@ -72,10 +43,7 @@ export class PluginsAdminController {
   ) {}
 
   @Get()
-  async list(
-    @Param("workspaceId") workspaceId: string,
-    @CurrentUser() user: AuthUser
-  ) {
+  async list(@Param("workspaceId") workspaceId: string, @CurrentUser() user: AuthUser) {
     await this.access.admin(user.id, workspaceId);
     const plugins = await this.plugins.listAll(workspaceId);
     return { plugins };
@@ -103,9 +71,7 @@ export class PluginsAdminController {
       headers: { accept: "application/json" },
     });
     if (!res.ok) {
-      throw new BadRequestException(
-        `Marketplace fetch failed (HTTP ${res.status})`
-      );
+      throw new BadRequestException(`Marketplace fetch failed (HTTP ${res.status})`);
     }
     return res.json();
   }
@@ -117,11 +83,10 @@ export class PluginsAdminController {
   @HttpCode(HttpStatus.CREATED)
   async installFromMarketplace(
     @Param("workspaceId") workspaceId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(installFromMarketplaceSchema)) { slug, version }: InstallFromMarketplaceDto,
     @CurrentUser() user: AuthUser
   ) {
     await this.access.admin(user.id, workspaceId);
-    const { slug, version } = parseBody(InstallFromMarketplaceBody, body);
     const base = this.marketplaceBaseUrl();
     const url = new URL(`${base}/api/catalog/${slug}/manifest.yaml`);
     if (version) url.searchParams.set("version", version);
@@ -136,11 +101,10 @@ export class PluginsAdminController {
   @HttpCode(HttpStatus.CREATED)
   async installFromUrl(
     @Param("workspaceId") workspaceId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(installFromUrlSchema)) { manifestUrl }: InstallFromUrlDto,
     @CurrentUser() user: AuthUser
   ) {
     await this.access.admin(user.id, workspaceId);
-    const { manifestUrl } = parseBody(InstallFromUrlBody, body);
     const manifestText = await this.fetchManifestText(manifestUrl);
     return this.plugins.install(workspaceId, manifestText, user.id);
   }
@@ -157,9 +121,7 @@ export class PluginsAdminController {
       );
     }
     if (!res.ok) {
-      throw new BadRequestException(
-        `Failed to fetch manifest (HTTP ${res.status})`
-      );
+      throw new BadRequestException(`Failed to fetch manifest (HTTP ${res.status})`);
     }
     return res.text();
   }
@@ -168,11 +130,10 @@ export class PluginsAdminController {
   @HttpCode(HttpStatus.CREATED)
   async install(
     @Param("workspaceId") workspaceId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(installPluginSchema)) { manifestText }: InstallPluginDto,
     @CurrentUser() user: AuthUser
   ) {
     await this.access.admin(user.id, workspaceId);
-    const { manifestText } = parseBody(InstallBody, body);
     return this.plugins.install(workspaceId, manifestText, user.id);
   }
 
@@ -196,11 +157,10 @@ export class PluginsAdminController {
   async update(
     @Param("workspaceId") workspaceId: string,
     @Param("pluginId") pluginId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(installPluginSchema)) { manifestText }: InstallPluginDto,
     @CurrentUser() user: AuthUser
   ) {
     await this.access.admin(user.id, workspaceId);
-    const { manifestText } = parseBody(InstallBody, body);
     return this.plugins.update(workspaceId, pluginId, manifestText, user.id);
   }
 
@@ -208,15 +168,11 @@ export class PluginsAdminController {
   async toggle(
     @Param("workspaceId") workspaceId: string,
     @Param("pluginId") pluginId: string,
-    @Body() body: unknown,
+    @Body(new ZodValidationPipe(patchPluginSchema)) flags: PatchPluginDto,
     @CurrentUser() user: AuthUser
   ) {
     await this.access.admin(user.id, workspaceId);
-    const { enabled, defaultEnabledInEnv } = parseBody(PatchBody, body);
-    return this.plugins.updateAdminFlags(workspaceId, pluginId, {
-      enabled,
-      defaultEnabledInEnv,
-    });
+    return this.plugins.updateAdminFlags(workspaceId, pluginId, flags);
   }
 
   @Delete(":pluginId")

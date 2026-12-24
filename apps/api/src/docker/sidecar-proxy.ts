@@ -26,10 +26,7 @@ export type Route = {
    * are gated on the right authority (workspace membership / any auth'd
    * user respectively).
    */
-  membershipCheck?: (
-    scopeIdSegment: string,
-    userId: string
-  ) => Promise<boolean>;
+  membershipCheck?: (scopeIdSegment: string, userId: string) => Promise<boolean>;
   // When true, requests for the bare `<prefix><scopeIdSegment>` (no
   // trailing slash) are served directly from the upstream root instead of
   // 302-redirected to the with-trailing-slash form. Set this for plugin
@@ -137,11 +134,7 @@ export class SidecarProxy {
     };
   }
 
-  private async handleHttp(
-    route: Route,
-    req: Request,
-    res: Response
-  ): Promise<void> {
+  private async handleHttp(route: Route, req: Request, res: Response): Promise<void> {
     const parsed = this.parse(route, req.path);
     if (!parsed) {
       res.status(404).send("Not found");
@@ -151,10 +144,7 @@ export class SidecarProxy {
 
     const userId = this.authUserId(this.bearerOrCookie(req));
     const allowed =
-      userId &&
-      (await (route.membershipCheck
-        ? route.membershipCheck(envId, userId)
-        : this.isMember(envId, userId)));
+      userId && (await (route.membershipCheck ? route.membershipCheck(envId, userId) : this.isMember(envId, userId)));
     if (!allowed) {
       res.status(userId ? 403 : 401).send(userId ? "Forbidden" : "Unauthorized");
       return;
@@ -175,9 +165,7 @@ export class SidecarProxy {
     }
 
     const [host, portStr] = target.split(":");
-    const query = req.url.includes("?")
-      ? req.url.slice(req.url.indexOf("?"))
-      : "";
+    const query = req.url.includes("?") ? req.url.slice(req.url.indexOf("?")) : "";
     const upstreamPath = (rest || "/") + query;
 
     const headers: Record<string, string | string[]> = {};
@@ -187,11 +175,8 @@ export class SidecarProxy {
       headers[k] = v as string | string[];
     }
     headers["host"] = `${host}:${portStr}`;
-    headers["x-forwarded-proto"] = (req.headers["x-forwarded-proto"] ||
-      req.protocol) as string;
-    headers["x-forwarded-host"] = (req.headers["x-forwarded-host"] ||
-      req.headers["host"] ||
-      "") as string;
+    headers["x-forwarded-proto"] = (req.headers["x-forwarded-proto"] || req.protocol) as string;
+    headers["x-forwarded-host"] = (req.headers["x-forwarded-host"] || req.headers["host"] || "") as string;
 
     const upstream = http.request(
       {
@@ -208,15 +193,9 @@ export class SidecarProxy {
           const lk = k.toLowerCase();
           if (HOP_BY_HOP.has(lk)) continue;
           if (lk === "set-cookie") {
-            res.setHeader(
-              "set-cookie",
-              this.rescopeCookies(v as string[], `${route.prefix}${envId}/`)
-            );
+            res.setHeader("set-cookie", this.rescopeCookies(v as string[], `${route.prefix}${envId}/`));
           } else if (lk === "location") {
-            res.setHeader(
-              "location",
-              this.rewriteLocation(v as string, route.prefix, envId)
-            );
+            res.setHeader("location", this.rewriteLocation(v as string, route.prefix, envId));
           } else {
             res.setHeader(k, v as string | string[]);
           }
@@ -238,27 +217,18 @@ export class SidecarProxy {
   attach(server: Server): void {
     server.on("upgrade", (req, socket, head) => {
       const url = req.url || "";
-      const route = this.allRoutes().find(
-        (r) => r.ws && url.startsWith(r.prefix)
-      );
+      const route = this.allRoutes().find((r) => r.ws && url.startsWith(r.prefix));
       if (!route) return;
-      void this.handleUpgrade(route, req, socket as Duplex, head).catch(
-        (err) => {
-          this.logger.error(`ws upgrade error: ${err}`);
-          try {
-            socket.destroy();
-          } catch {}
-        }
-      );
+      void this.handleUpgrade(route, req, socket as Duplex, head).catch((err) => {
+        this.logger.error(`ws upgrade error: ${err}`);
+        try {
+          socket.destroy();
+        } catch {}
+      });
     });
   }
 
-  private async handleUpgrade(
-    route: Route,
-    req: IncomingMessage,
-    socket: Duplex,
-    head: Buffer
-  ): Promise<void> {
+  private async handleUpgrade(route: Route, req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const parsed = this.parse(route, (req.url || "").split("?")[0]);
     if (!parsed || parsed.needsSlash) {
       this.rejectWs(socket, 404, "Not Found");
@@ -270,10 +240,7 @@ export class SidecarProxy {
     const cookieToken = this.cookieFromHeader(req.headers.cookie);
     const userId = this.authUserId(cookieToken);
     const allowed =
-      userId &&
-      (await (route.membershipCheck
-        ? route.membershipCheck(envId, userId)
-        : this.isMember(envId, userId)));
+      userId && (await (route.membershipCheck ? route.membershipCheck(envId, userId) : this.isMember(envId, userId)));
     if (!allowed) {
       this.rejectWs(socket, userId ? 403 : 401, "Unauthorized");
       return;
@@ -285,16 +252,12 @@ export class SidecarProxy {
       return;
     }
 
-    const query = (req.url || "").includes("?")
-      ? (req.url || "").slice((req.url || "").indexOf("?"))
-      : "";
+    const query = (req.url || "").includes("?") ? (req.url || "").slice((req.url || "").indexOf("?")) : "";
     const upstreamUrl = `ws://${target}${rest || "/"}${query}`;
     const subproto = req.headers["sec-websocket-protocol"];
     const upstream = new WebSocket(
       upstreamUrl,
-      typeof subproto === "string"
-        ? subproto.split(",").map((s) => s.trim())
-        : undefined
+      typeof subproto === "string" ? subproto.split(",").map((s) => s.trim()) : undefined
     );
     upstream.binaryType = "nodebuffer";
 
@@ -349,10 +312,7 @@ export class SidecarProxy {
   // ── helpers ───────────────────────────────────────────────────────────
 
   /** Split "<prefix><envId>[/<rest>]"; flag the trailing-slash redirect. */
-  private parse(
-    route: Route,
-    path: string
-  ): { envId: string; rest: string; needsSlash: boolean } | null {
+  private parse(route: Route, path: string): { envId: string; rest: string; needsSlash: boolean } | null {
     const tail = path.slice(route.prefix.length);
     const slash = tail.indexOf("/");
     if (slash === -1) {
@@ -372,13 +332,10 @@ export class SidecarProxy {
   }
 
   private bearerOrCookie(req: Request): string | undefined {
-    const cookies = (req as Request & { cookies?: Record<string, string> })
-      .cookies;
+    const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
     const fromCookie = cookies?.[SESSION_COOKIE_NAME];
     const header = req.headers.authorization;
-    const fromHeader = header?.startsWith("Bearer ")
-      ? header.slice(7)
-      : undefined;
+    const fromHeader = header?.startsWith("Bearer ") ? header.slice(7) : undefined;
     return fromCookie || fromHeader;
   }
 
@@ -429,11 +386,7 @@ export class SidecarProxy {
   }
 
   /** Re-add the prefix to root-absolute redirects so they stay in-app. */
-  private rewriteLocation(
-    loc: string,
-    prefix: string,
-    envId: string
-  ): string {
+  private rewriteLocation(loc: string, prefix: string, envId: string): string {
     if (loc.startsWith("/") && !loc.startsWith("//")) {
       return `${prefix}${envId}${loc}`;
     }
@@ -442,10 +395,7 @@ export class SidecarProxy {
 
   private rejectWs(socket: Duplex, code: number, msg: string): void {
     try {
-      socket.write(
-        `HTTP/1.1 ${code} ${msg}\r\nContent-Length: ${msg.length}\r\n` +
-          `Connection: close\r\n\r\n${msg}`
-      );
+      socket.write(`HTTP/1.1 ${code} ${msg}\r\nContent-Length: ${msg.length}\r\n` + `Connection: close\r\n\r\n${msg}`);
     } catch {}
     try {
       socket.destroy();

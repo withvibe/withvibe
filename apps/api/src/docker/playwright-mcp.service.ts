@@ -2,21 +2,9 @@ import { Injectable } from "@nestjs/common";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
-import {
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type Page,
-} from "playwright-core";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { PrismaService } from "../prisma/prisma.service";
 import { BrowserSidecarService } from "./browser-sidecar.service";
@@ -45,7 +33,7 @@ const CLICK_SHAPE = {
   selector: z
     .string()
     .describe(
-      "Playwright selector — CSS, `text=Some text`, `role=button[name=\"Save\"]`, `[data-testid=login]`, etc. Prefer role-based and text selectors over brittle CSS."
+      'Playwright selector — CSS, `text=Some text`, `role=button[name="Save"]`, `[data-testid=login]`, etc. Prefer role-based and text selectors over brittle CSS.'
     ),
   timeoutMs: z
     .number()
@@ -64,33 +52,17 @@ const FILL_SHAPE = {
 
 const PRESS_SHAPE = {
   selector: z.string().describe("Playwright selector for the focus target."),
-  key: z
-    .string()
-    .describe(
-      "Key name — e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Control+A'."
-    ),
+  key: z.string().describe("Key name — e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Control+A'."),
 };
 
 const WAIT_SHAPE = {
   selector: z.string().describe("Playwright selector to wait for."),
-  state: z
-    .enum(["attached", "detached", "visible", "hidden"])
-    .optional()
-    .describe("Default 'visible'."),
-  timeoutMs: z
-    .number()
-    .int()
-    .min(500)
-    .max(60000)
-    .optional()
-    .describe("Default 10000."),
+  state: z.enum(["attached", "detached", "visible", "hidden"]).optional().describe("Default 'visible'."),
+  timeoutMs: z.number().int().min(500).max(60000).optional().describe("Default 10000."),
 };
 
 const SCREENSHOT_SHAPE = {
-  fullPage: z
-    .boolean()
-    .optional()
-    .describe("Capture the full scrollable page. Default false (viewport only)."),
+  fullPage: z.boolean().optional().describe("Capture the full scrollable page. Default false (viewport only)."),
 };
 
 const EVAL_SHAPE = {
@@ -102,9 +74,7 @@ const EVAL_SHAPE = {
 };
 
 const TEXT_SHAPE = {
-  selector: z
-    .string()
-    .describe("Playwright selector for the element whose text you want."),
+  selector: z.string().describe("Playwright selector for the element whose text you want."),
 };
 
 const VIEWPORT_SHAPE = {
@@ -120,10 +90,7 @@ const SAVE_SCREENSHOT_SHAPE = {
     .describe(
       "Relative file path under the env's extracontext/ directory, e.g. 'walkthrough/step-1.png'. '.png' is appended if missing."
     ),
-  fullPage: z
-    .boolean()
-    .optional()
-    .describe("Capture the full scrollable page. Default false (viewport only)."),
+  fullPage: z.boolean().optional().describe("Capture the full scrollable page. Default false (viewport only)."),
 };
 
 /** Width/height from a PNG buffer (IHDR is always the first chunk). */
@@ -174,10 +141,7 @@ export class PlaywrightMcpService {
    * runtime mode change (or extension reconnect) is picked up without
    * tearing down the chat session.
    */
-  private async opsFor(args: {
-    envId: string;
-    userId: string;
-  }): Promise<BrowserOps> {
+  private async opsFor(args: { envId: string; userId: string }): Promise<BrowserOps> {
     const env = await this.prisma.client.env.findUnique({
       where: { id: args.envId },
       select: { qaBrowserMode: true },
@@ -479,8 +443,7 @@ export class PlaywrightMcpService {
 
     const currentState: McpToolDescriptor<Record<string, never>> = {
       name: "current_state",
-      description:
-        "Return the current URL and page title — a cheap orienting check between actions.",
+      description: "Return the current URL and page title — a cheap orienting check between actions.",
       inputShape: {} as Record<string, never>,
       async handler() {
         const ops = await self.opsFor({ envId, userId });
@@ -504,9 +467,7 @@ export class PlaywrightMcpService {
         const ops = await self.opsFor({ envId, userId });
         const r = await ops.goBack();
         return {
-          content: [
-            { type: "text" as const, text: `Back. URL: ${r.url}` },
-          ],
+          content: [{ type: "text" as const, text: `Back. URL: ${r.url}` }],
         };
       },
     };
@@ -519,9 +480,7 @@ export class PlaywrightMcpService {
         const ops = await self.opsFor({ envId, userId });
         const r = await ops.reload();
         return {
-          content: [
-            { type: "text" as const, text: `Reloaded. URL: ${r.url}` },
-          ],
+          content: [{ type: "text" as const, text: `Reloaded. URL: ${r.url}` }],
         };
       },
     };
@@ -587,11 +546,7 @@ export class PlaywrightMcpService {
         const ops = await self.opsFor({ envId, userId });
         const r = await ops.screenshot({ fullPage: input.fullPage ?? false });
         const buf = Buffer.from(r.pngBase64, "base64");
-        const dest = path.join(
-          self.envClones.envDir(env.workspaceId, envId),
-          "extracontext",
-          relPng
-        );
+        const dest = path.join(self.envClones.envDir(env.workspaceId, envId), "extracontext", relPng);
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.writeFile(dest, buf);
         const dims = pngDims(buf);
@@ -628,17 +583,12 @@ export class PlaywrightMcpService {
     };
   }
 
-  createMcpServer(args: {
-    envId: string;
-    userId: string;
-  }): McpSdkServerConfigWithInstance {
+  createMcpServer(args: { envId: string; userId: string }): McpSdkServerConfigWithInstance {
     const spec = this.describeMcpServer(args);
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 

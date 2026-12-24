@@ -27,11 +27,25 @@ type Ctx = {
   runningEnvIds: Set<string>;
   /** Is env X currently running an agent turn? */
   isRunning: (envId: string) => boolean;
+  /**
+   * Sessions with a turn in flight right now.
+   *
+   * Env-level is too coarse for the chat sidebar: a turn running in the DevOps
+   * session while you are reading the Assistant session is invisible, so the
+   * work the orchestrator delegated looks like nothing happening at all. The
+   * stream already carries `sessionId` — this just stops throwing it away.
+   *
+   * Not populated from `snapshot`, which carries env ids only: after a reload
+   * we know an env is busy but not which session, and guessing would put a
+   * spinner on the wrong agent.
+   */
+  runningSessionIds: Set<string>;
 };
 
 const ActiveRunsCtx = createContext<Ctx>({
   runningEnvIds: new Set(),
   isRunning: () => false,
+  runningSessionIds: new Set(),
 });
 
 export function useActiveRuns() {
@@ -51,6 +65,9 @@ export function ActiveRunsProvider({
   children: React.ReactNode;
 }) {
   const [runningEnvIds, setRunningEnvIds] = useState<Set<string>>(new Set());
+  const [runningSessionIds, setRunningSessionIds] = useState<Set<string>>(
+    new Set()
+  );
   // Per-env run-id refcount — two sessions in the same env can run in
   // parallel, so a single `run_ended` shouldn't clear the indicator while
   // another run is still in flight.
@@ -61,7 +78,11 @@ export function ActiveRunsProvider({
   const pathnameRef = useRef<string>("");
   const pathname = usePathname();
   const router = useRouter();
-  pathnameRef.current = pathname ?? "";
+  // Mirrored into a ref inside an effect — writing it during render breaks
+  // concurrent rendering (the render may be thrown away or replayed).
+  useEffect(() => {
+    pathnameRef.current = pathname ?? "";
+  }, [pathname]);
 
   // Fire-and-forget fetch of env titles for the notification body.
   useEffect(() => {
@@ -153,6 +174,12 @@ export function ActiveRunsProvider({
         // First time we see a real runId in this env, drop the placeholder.
         set.delete(`__snapshot__:${ev.envId}`);
         set.add(ev.runId);
+        setRunningSessionIds((prev) => {
+          if (prev.has(ev.sessionId)) return prev;
+          const next = new Set(prev);
+          next.add(ev.sessionId);
+          return next;
+        });
         setRunningEnvIds((prev) => {
           if (prev.has(ev.envId)) return prev;
           const next = new Set(prev);
@@ -172,6 +199,12 @@ export function ActiveRunsProvider({
           if (!prev.has(ev.envId)) return prev;
           const next = new Set(prev);
           next.delete(ev.envId);
+          return next;
+        });
+        setRunningSessionIds((prev) => {
+          if (!prev.has(ev.sessionId)) return prev;
+          const next = new Set(prev);
+          next.delete(ev.sessionId);
           return next;
         });
         maybeNotify(ev);
@@ -278,8 +311,9 @@ export function ActiveRunsProvider({
     () => ({
       runningEnvIds,
       isRunning: (envId: string) => runningEnvIds.has(envId),
+      runningSessionIds,
     }),
-    [runningEnvIds]
+    [runningEnvIds, runningSessionIds]
   );
 
   return (

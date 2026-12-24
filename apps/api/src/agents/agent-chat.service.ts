@@ -2,26 +2,15 @@ import { Injectable } from "@nestjs/common";
 import { mkdir, rm, writeFile } from "fs/promises";
 import path from "path";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 
 const SAVE_SKILL_DESCRIPTION =
   "Save a behavior rule or recipe that applies specifically to YOU (this agent) — how you should answer, what to always check, a reusable how-to. Scoped to this one agent; other agents in the workspace never see it.\n\nUSE for things like (scope='workspace'):\n- 'I always mention security considerations on implementation questions.'\n- 'I always ask the user to open a Jira ticket before starting work.'\n- 'When someone asks for a code review, I check for error handling, types, and test coverage in that order.'\n\nUSE for (scope='env'):\n- A recipe that only makes sense in one env (e.g. a specific docker-compose setup for THIS env's stack).\n\nDO NOT USE for:\n- Facts every agent should know → save_workspace_knowledge.\n- Notes about a specific teammate → save_member_memory.\n\nPrefer scope='workspace' unless the rule is genuinely env-specific. Call proactively when the user gives you a behavior instruction (\"always do X\", \"remember to Y\"). Don't ask permission — save and briefly tell the user.";
 
 const SAVE_SKILL_SHAPE = {
-  name: z
-    .string()
-    .min(3)
-    .max(100)
-    .describe("Short human-readable name, 3-8 words."),
+  name: z.string().min(3).max(100).describe("Short human-readable name, 3-8 words."),
   description: z
     .string()
     .min(10)
@@ -29,12 +18,7 @@ const SAVE_SKILL_SHAPE = {
     .describe(
       "One-to-two sentence description of WHEN this skill should be invoked. This is how Claude decides whether to use it, so be specific about triggers."
     ),
-  content: z
-    .string()
-    .min(20)
-    .describe(
-      "Markdown body of the skill — the actual instructions, recipe, or reference."
-    ),
+  content: z.string().min(20).describe("Markdown body of the skill — the actual instructions, recipe, or reference."),
   scope: z
     .enum(["env", "workspace"])
     .describe(
@@ -64,13 +48,14 @@ export class AgentChatService {
    *   - workspace-scoped (always apply)
    *   - env-scoped matching envId
    */
-  async loadApplicableSkills(
-    agentId: string,
-    envId: string
-  ): Promise<SkillRow[]> {
+  async loadApplicableSkills(agentId: string, envId: string): Promise<SkillRow[]> {
     return this.prisma.client.agentSkill.findMany({
       where: {
         agentId,
+        // A skill switched off in the UI stays in the DB (so a seed skill the
+        // seeder keeps gap-filling can be suppressed) but must not reach the
+        // agent's context.
+        enabled: true,
         OR: [{ scope: "workspace" }, { scope: "env", envId }],
       },
       select: {
@@ -103,11 +88,7 @@ export class AgentChatService {
         "---",
         "",
       ].join("\n");
-      await writeFile(
-        path.join(dir, "SKILL.md"),
-        frontmatter + skill.content,
-        "utf-8"
-      );
+      await writeFile(path.join(dir, "SKILL.md"), frontmatter + skill.content, "utf-8");
     }
   }
 
@@ -144,11 +125,7 @@ export class AgentChatService {
           "---",
           "",
         ].join("\n");
-        await writeFile(
-          path.join(dir, "SKILL.md"),
-          frontmatter + skill.content,
-          "utf-8"
-        );
+        await writeFile(path.join(dir, "SKILL.md"), frontmatter + skill.content, "utf-8");
         names.push(prefixed);
       }
       result[agentSlug] = names;
@@ -156,11 +133,7 @@ export class AgentChatService {
     return result;
   }
 
-  async uniqueSkillSlug(
-    agentId: string,
-    envId: string | null,
-    name: string
-  ): Promise<string> {
+  async uniqueSkillSlug(agentId: string, envId: string | null, name: string): Promise<string> {
     const base =
       name
         .toLowerCase()
@@ -181,11 +154,7 @@ export class AgentChatService {
     }
   }
 
-  describeAgentMcpServer(args: {
-    agentId: string;
-    envId: string;
-    envDir: string;
-  }): McpServerSpec {
+  describeAgentMcpServer(args: { agentId: string; envId: string; envDir: string }): McpServerSpec {
     const self = this;
     const saveSkill: McpToolDescriptor<typeof SAVE_SKILL_SHAPE> = {
       name: "save_skill",
@@ -193,11 +162,7 @@ export class AgentChatService {
       inputShape: SAVE_SKILL_SHAPE,
       async handler(raw) {
         const input = z.object(SAVE_SKILL_SHAPE).parse(raw);
-        const slug = await self.uniqueSkillSlug(
-          args.agentId,
-          input.scope === "env" ? args.envId : null,
-          input.name
-        );
+        const slug = await self.uniqueSkillSlug(args.agentId, input.scope === "env" ? args.envId : null, input.name);
         await self.prisma.client.agentSkill.create({
           data: {
             agentId: args.agentId,
@@ -220,11 +185,7 @@ export class AgentChatService {
           "---",
           "",
         ].join("\n");
-        await writeFile(
-          path.join(skillsDir, "SKILL.md"),
-          frontmatter + input.content,
-          "utf-8"
-        );
+        await writeFile(path.join(skillsDir, "SKILL.md"), frontmatter + input.content, "utf-8");
 
         return {
           content: [
@@ -248,18 +209,12 @@ export class AgentChatService {
    * agent during chat. Handler dual-writes DB + SKILL.md file so the skill
    * is discoverable in the same session (next turn).
    */
-  createAgentMcpServer(args: {
-    agentId: string;
-    envId: string;
-    envDir: string;
-  }): McpSdkServerConfigWithInstance {
+  createAgentMcpServer(args: { agentId: string; envId: string; envDir: string }): McpSdkServerConfigWithInstance {
     const spec = this.describeAgentMcpServer(args);
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 }

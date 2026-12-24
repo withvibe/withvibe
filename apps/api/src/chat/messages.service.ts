@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import type { PostMessageDto } from "./dto/chat.dto";
 import { mkdir, writeFile } from "fs/promises";
 import * as path from "path";
 import { PrismaService } from "../prisma/prisma.service";
@@ -6,15 +7,8 @@ import { WorkspaceAccessService } from "../common/workspace-access.service";
 import { EnvCloneService } from "../env-clones/env-clone.service";
 import { TitleGeneratorService } from "./title-generator.service";
 import { SessionsService } from "./sessions.service";
-import {
-  ActiveRunsService,
-  type StreamedEvent,
-} from "./active-runs.service";
-import {
-  isAllowedMime,
-  safeFilename,
-  MAX_ATTACHMENT_FILES,
-} from "./attachments.constants";
+import { ActiveRunsService, type StreamedEvent } from "./active-runs.service";
+import { isAllowedMime, safeFilename, MAX_ATTACHMENT_FILES } from "./attachments.constants";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 export type { StreamedEvent } from "./active-runs.service";
@@ -47,12 +41,7 @@ export class MessagesService {
     private readonly activeRuns: ActiveRunsService
   ) {}
 
-  async list(
-    userId: string,
-    workspaceId: string,
-    envId: string,
-    sessionIdParam: string | null
-  ) {
+  async list(userId: string, workspaceId: string, envId: string, sessionIdParam: string | null) {
     await this.access.member(userId, workspaceId);
     const env = await this.prisma.client.env.findUnique({
       where: { id: envId },
@@ -113,7 +102,7 @@ export class MessagesService {
     userId: string,
     workspaceId: string,
     envId: string,
-    body: { content?: unknown; sessionId?: unknown },
+    body: PostMessageDto,
     files: Express.Multer.File[] = []
   ): Promise<ReadableStream<Uint8Array>> {
     // Wall-clock instant the message hit the API — anchors the per-turn
@@ -137,22 +126,17 @@ export class MessagesService {
     }
 
     if (files.length > MAX_ATTACHMENT_FILES) {
-      throw new BadRequestException(
-        `Too many attachments (max ${MAX_ATTACHMENT_FILES})`
-      );
+      throw new BadRequestException(`Too many attachments (max ${MAX_ATTACHMENT_FILES})`);
     }
     for (const f of files) {
       if (!isAllowedMime(f.mimetype)) {
-        throw new BadRequestException(
-          `Unsupported file type: ${f.mimetype || "unknown"}`
-        );
+        throw new BadRequestException(`Unsupported file type: ${f.mimetype || "unknown"}`);
       }
     }
 
     // Title fallback when the user only sent attachments — we need *some*
     // text for the session label and the title-generator's first-message hint.
-    const titleSource =
-      content || (files.length > 0 ? `[${files.length} attachment(s)]` : "");
+    const titleSource = content || (files.length > 0 ? `[${files.length} attachment(s)]` : "");
 
     // Session: validate if supplied, otherwise auto-create.
     let sessionId = typeof body.sessionId === "string" ? body.sessionId : null;
@@ -201,12 +185,7 @@ export class MessagesService {
     // `Read` them with cwd-relative paths. Anything that fails to write is
     // logged + surfaced via BadRequestException so we don't start a run that
     // references missing files.
-    const persistedAttachments = await this.persistAttachments(
-      workspaceId,
-      envId,
-      userMessage.id,
-      files
-    );
+    const persistedAttachments = await this.persistAttachments(workspaceId, envId, userMessage.id, files);
 
     const promptForAgent = this.buildPrompt(content, persistedAttachments);
 
@@ -246,12 +225,7 @@ export class MessagesService {
     metadata?: Record<string, unknown>
   ): Promise<{ sessionId: string }> {
     const receivedAt = Date.now();
-    const owned = await this.sessions.assertSessionOwned(
-      userId,
-      workspaceId,
-      envId,
-      sessionId
-    );
+    const owned = await this.sessions.assertSessionOwned(userId, workspaceId, envId, sessionId);
 
     // Mirror postMessage's auto-title so a freshly-created scan session
     // doesn't show up untitled in the chat session list.
@@ -264,9 +238,7 @@ export class MessagesService {
 
     // JSON-safe coercion mirrors active-runs.service.ts buildMetadata —
     // Prisma's Json type rejects `Record<string, unknown>` directly.
-    const safeMetadata = metadata
-      ? (JSON.parse(JSON.stringify(metadata)) as object)
-      : undefined;
+    const safeMetadata = metadata ? (JSON.parse(JSON.stringify(metadata)) as object) : undefined;
     const userMessage = await this.prisma.client.message.create({
       data: {
         envId,
@@ -365,9 +337,7 @@ export class MessagesService {
     attachments: { relPath: string; mime: string; originalName: string }[]
   ): string {
     if (attachments.length === 0) return userText;
-    const lines = attachments.map(
-      (a) => `- ${a.relPath}  (${a.mime}, original: "${a.originalName}")`
-    );
+    const lines = attachments.map((a) => `- ${a.relPath}  (${a.mime}, original: "${a.originalName}")`);
     const block = [
       "",
       "Attached files (use the Read tool to inspect them; paths are relative to your cwd):",
@@ -406,9 +376,7 @@ export class MessagesService {
         const subscriber = (ev: StreamedEvent) => {
           if (closed) return;
           try {
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify(ev)}\n\n`)
-            );
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
           } catch {
             // Controller already closed — nothing to do.
             closed = true;
@@ -425,11 +393,7 @@ export class MessagesService {
         if (!unsub) {
           // No active run. Emit a synthetic idle marker and close so the
           // client knows there's nothing to watch.
-          controller.enqueue(
-            encoder.encode(
-              `data: ${JSON.stringify({ type: "session_idle" })}\n\n`
-            )
-          );
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "session_idle" })}\n\n`));
           safeClose();
           return;
         }

@@ -15,21 +15,13 @@ export class SecurityScanController {
    * running scan via the active-run endpoints.
    */
   @Get()
-  latest(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  latest(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     return this.scan.latest(user.id, workspaceId, envId);
   }
 
   /** Start a scan. Returns `{ sessionId }` to subscribe the run stream. */
   @Post()
-  start(
-    @CurrentUser() user: AuthUser,
-    @Param("workspaceId") workspaceId: string,
-    @Param("envId") envId: string
-  ) {
+  start(@CurrentUser() user: AuthUser, @Param("workspaceId") workspaceId: string, @Param("envId") envId: string) {
     return this.scan.start(user.id, workspaceId, envId);
   }
 }

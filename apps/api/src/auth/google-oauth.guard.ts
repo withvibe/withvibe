@@ -1,8 +1,4 @@
-import {
-  ExecutionContext,
-  Injectable,
-  UnauthorizedException,
-} from "@nestjs/common";
+import { ExecutionContext, Injectable, UnauthorizedException } from "@nestjs/common";
 import { AuthGuard, type IAuthModuleOptions } from "@nestjs/passport";
 import { randomBytes, timingSafeEqual } from "crypto";
 import type { Request, Response } from "express";
@@ -50,9 +46,7 @@ export class GoogleOAuthGuard extends AuthGuard("google") {
     // The callback carries Google's response (code/state, or error); the start
     // request carries none of those.
     const isCallback =
-      typeof req.query.code === "string" ||
-      typeof req.query.state === "string" ||
-      typeof req.query.error === "string";
+      typeof req.query.code === "string" || typeof req.query.state === "string" || typeof req.query.error === "string";
 
     if (isCallback) {
       const expected = req.cookies?.[OAUTH_STATE_COOKIE];

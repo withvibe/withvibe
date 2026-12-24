@@ -1,9 +1,4 @@
-import {
-  CallHandler,
-  ExecutionContext,
-  Injectable,
-  NestInterceptor,
-} from "@nestjs/common";
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from "@nestjs/common";
 import type { Request, Response } from "express";
 import { Observable, tap } from "rxjs";
 import { AuthService, SESSION_COOKIE_NAME } from "./auth.service";

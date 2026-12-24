@@ -2,11 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { randomUUID } from "crypto";
 import { PrismaService } from "../prisma/prisma.service";
 import { ChatContextService, type ChatContext } from "./chat-context.service";
-import {
-  ChatStreamService,
-  type ChatEvent,
-  type DebugEvent,
-} from "./chat-stream.service";
+import { ChatStreamService, type ChatEvent, type DebugEvent } from "./chat-stream.service";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
 type DebugSdkEvent = Extract<DebugEvent, { type: "debug_sdk_event" }>;
@@ -81,10 +77,7 @@ type ActiveRun = {
   // Per-tool wall-clock latencies, keyed by tool_use_id. Populated from
   // `debug_tool_latency` events; persisted into message metadata so the UI
   // can show the durations on revisited turns.
-  debugToolLatencies: Record<
-    string,
-    { name: string; durationMs: number; isError?: boolean }
-  >;
+  debugToolLatencies: Record<string, { name: string; durationMs: number; isError?: boolean }>;
   // Timer that removes the finished run from the map after a grace period
   // so late reconnects can still replay the final events.
   reapHandle?: NodeJS.Timeout;
@@ -144,6 +137,8 @@ type WorkspaceSubscriber = (ev: WorkspaceRunEvent) => void;
 export class ActiveRunsService {
   // Keyed by sessionId — different sessions in the same env can run in parallel.
   private readonly runs = new Map<string, ActiveRun>();
+  /** See `onRunFinished`. */
+  private readonly runFinishedListeners: ((sessionId: string, status: "done" | "error" | "interrupted") => void)[] = [];
   // Pending turns queued behind an in-flight run, FIFO per session.
   private readonly pending = new Map<string, PendingTurn[]>();
   // Session-scoped subscribers — outlive any single turn. When the server
@@ -199,10 +194,7 @@ export class ActiveRunsService {
    * workspace. Used by the env list + workspace shell to drive the "agent
    * running" indicator and completion notifications.
    */
-  subscribeWorkspace(
-    workspaceId: string,
-    cb: WorkspaceSubscriber
-  ): () => void {
+  subscribeWorkspace(workspaceId: string, cb: WorkspaceSubscriber): () => void {
     let set = this.workspaceSubs.get(workspaceId);
     if (!set) {
       set = new Set();
@@ -275,9 +267,7 @@ export class ActiveRunsService {
         type: "queued",
         queuedCount: queue.length,
       });
-      this.logger.info(
-        `Message queued: session=${params.sessionId} pending=${queue.length}`
-      );
+      this.logger.info(`Message queued: session=${params.sessionId} pending=${queue.length}`);
       return { run: existing, queued: true };
     }
     return { run: this.startTurn({ ...params, receivedAt }), queued: false };
@@ -392,9 +382,7 @@ export class ActiveRunsService {
       }
     }
     if (aborted > 0) {
-      this.logger.info(
-        `Aborted ${aborted} in-flight run(s) for env ${envId} (env delete)`
-      );
+      this.logger.info(`Aborted ${aborted} in-flight run(s) for env ${envId} (env delete)`);
     }
     return aborted;
   }
@@ -441,18 +429,12 @@ export class ActiveRunsService {
       try {
         sub(ev);
       } catch (err) {
-        this.logger.warn(
-          `Session subscriber threw (${ev.type}): ${err instanceof Error ? err.message : String(err)}`
-        );
+        this.logger.warn(`Session subscriber threw (${ev.type}): ${err instanceof Error ? err.message : String(err)}`);
       }
     }
   }
 
-  private async execute(
-    run: ActiveRun,
-    prompt: string,
-    receivedAt: number
-  ): Promise<void> {
+  private async execute(run: ActiveRun, prompt: string, receivedAt: number): Promise<void> {
     const dispatchAt = Date.now();
     const ctxBuildStartAt = Date.now();
     let context: ChatContext;
@@ -470,9 +452,7 @@ export class ActiveRunsService {
     }
     const ctxBuildDoneAt = Date.now();
 
-    this.logger.info(
-      `Agent run starting: run=${run.runId} env=${run.envId} session=${run.sessionId}`
-    );
+    this.logger.info(`Agent run starting: run=${run.runId} env=${run.envId} session=${run.sessionId}`);
 
     let errored = false;
     let errorMessage: string | undefined;
@@ -560,19 +540,13 @@ export class ActiveRunsService {
     // If we already created a row mid-stream we just update it; otherwise we
     // create one now (covers runs that errored / were interrupted before any
     // text/tool event).
-    const terminalStatus: "done" | "error" | "interrupted" = interrupted
-      ? "interrupted"
-      : errored
-        ? "error"
-        : "done";
+    const terminalStatus: "done" | "error" | "interrupted" = interrupted ? "interrupted" : errored ? "error" : "done";
     if (run.fullText || errored || interrupted) {
       try {
         await this.persistFinal(run, terminalStatus);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        this.logger.error(
-          `Failed to persist assistant message: run=${run.runId} — ${msg}`
-        );
+        this.logger.error(`Failed to persist assistant message: run=${run.runId} — ${msg}`);
       }
     }
 
@@ -580,10 +554,7 @@ export class ActiveRunsService {
   }
 
   /** Build the metadata JSON for an assistant Message row. */
-  private buildMetadata(
-    run: ActiveRun,
-    status: "streaming" | "done" | "error" | "interrupted"
-  ) {
+  private buildMetadata(run: ActiveRun, status: "streaming" | "done" | "error" | "interrupted") {
     return JSON.parse(
       JSON.stringify({
         status,
@@ -596,9 +567,7 @@ export class ActiveRunsService {
         thinking: run.thinkingText || undefined,
         debugEvents: run.debugEvents.length ? run.debugEvents : undefined,
         debugMeta: run.debugMeta,
-        debugToolLatencies: Object.keys(run.debugToolLatencies).length
-          ? run.debugToolLatencies
-          : undefined,
+        debugToolLatencies: Object.keys(run.debugToolLatencies).length ? run.debugToolLatencies : undefined,
       })
     );
   }
@@ -647,19 +616,14 @@ export class ActiveRunsService {
       run.lastFlushAt = Date.now();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.logger.warn(
-        `Mid-stream flush failed: run=${run.runId} — ${msg}`
-      );
+      this.logger.warn(`Mid-stream flush failed: run=${run.runId} — ${msg}`);
     } finally {
       run.flushInFlight = false;
     }
   }
 
   /** Final persist — guarantees the row exists and reflects terminal state. */
-  private async persistFinal(
-    run: ActiveRun,
-    status: "done" | "error" | "interrupted"
-  ): Promise<void> {
+  private async persistFinal(run: ActiveRun, status: "done" | "error" | "interrupted"): Promise<void> {
     const metadata = this.buildMetadata(run, status);
     if (run.messageId) {
       await this.prisma.client.message.update({
@@ -683,11 +647,7 @@ export class ActiveRunsService {
     run.persistedLen = run.fullText.length;
   }
 
-  private finish(
-    run: ActiveRun,
-    status: "done" | "error" | "interrupted",
-    error?: string
-  ) {
+  private finish(run: ActiveRun, status: "done" | "error" | "interrupted", error?: string) {
     if (run.status !== "running") return;
     run.status = status;
     run.error = error;
@@ -700,9 +660,30 @@ export class ActiveRunsService {
       status,
       error,
     });
-    this.logger.info(
-      `Agent run finished: run=${run.runId} env=${run.envId} session=${run.sessionId} status=${status}`
-    );
+    this.logger.info(`Agent run finished: run=${run.runId} env=${run.envId} session=${run.sessionId} status=${status}`);
+
+    // Notify listeners (DelegatedTaskService hands a specialist's report back
+    // to the session that delegated it). A callback rather than an injected
+    // dependency because the delivery path needs MessagesService, which
+    // already depends on this service.
+    //
+    // Deferred, and only once the session is actually idle: a listener that
+    // starts a new turn here would race the queue drain below. Each listener
+    // is isolated — one throwing must not stop the others or break the run
+    // lifecycle.
+    const notifyFinished = () => {
+      for (const listener of this.runFinishedListeners) {
+        try {
+          listener(run.sessionId, status);
+        } catch (err) {
+          this.logger.error(
+            `run-finished listener threw (session=${run.sessionId}): ${
+              err instanceof Error ? err.message : String(err)
+            }`
+          );
+        }
+      }
+    };
     // Keep it in the map briefly so reconnecting clients can replay the tail.
     run.reapHandle = setTimeout(() => {
       // Only reap if it's still the same run.
@@ -716,6 +697,7 @@ export class ActiveRunsService {
       this.pending.delete(run.sessionId);
       this.emitToSession(run.sessionId, { type: "session_idle" });
       this.sessionSubs.delete(run.sessionId);
+      setImmediate(notifyFinished);
       return;
     }
 
@@ -727,6 +709,7 @@ export class ActiveRunsService {
       // Fully idle now — emit session_idle so SSE consumers close.
       this.emitToSession(run.sessionId, { type: "session_idle" });
       this.sessionSubs.delete(run.sessionId);
+      setImmediate(notifyFinished);
       return;
     }
     const next = queue.shift()!;
@@ -737,6 +720,16 @@ export class ActiveRunsService {
     setImmediate(() => {
       this.startTurn(next);
     });
+  }
+
+  /**
+   * Register a listener fired when a session's run finishes AND its queue is
+   * empty. Used to deliver a delegated specialist's report back to the
+   * session that asked for it, without that delivery path being a dependency
+   * of this service.
+   */
+  onRunFinished(listener: (sessionId: string, status: "done" | "error" | "interrupted") => void): void {
+    this.runFinishedListeners.push(listener);
   }
 
   private reapNow(sessionId: string) {

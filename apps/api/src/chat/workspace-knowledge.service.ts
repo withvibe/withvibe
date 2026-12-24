@@ -1,15 +1,8 @@
 import { Injectable } from "@nestjs/common";
 import { z } from "zod";
-import {
-  createSdkMcpServer,
-  tool,
-  type McpSdkServerConfigWithInstance,
-} from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { PrismaService } from "../prisma/prisma.service";
-import type {
-  McpServerSpec,
-  McpToolDescriptor,
-} from "../mcp-bridge/mcp-tool-types";
+import type { McpServerSpec, McpToolDescriptor } from "../mcp-bridge/mcp-tool-types";
 
 export type WorkspaceKnowledgeRow = {
   slug: string;
@@ -22,11 +15,7 @@ const SAVE_WORKSPACE_KNOWLEDGE_DESCRIPTION =
   "Save a team-wide FACT that every agent and every teammate should treat as shared ground truth across ALL envs in this workspace. This is for objective, universal facts — NOT behavior rules or personal preferences.\n\nUSE for things like:\n- 'We use PostgreSQL as the primary DB.'\n- 'Our main office timezone is UTC+3.'\n- 'Production deploys run on Fridays.'\n\nDO NOT USE for:\n- A rule about how YOU (a specific agent/clone) should answer → use save_skill instead (scope=workspace). Example: 'I always mention security on task questions' → that's about one clone's behavior, NOT a universal team fact.\n- A preference or opinion of the current speaker → use save_member_memory.\n- Something tied to ONE env (ports, setup quirks) → use save_env_knowledge.\n\nBefore calling, ask yourself: would every teammate — and every other agent in this workspace — want this surfaced as ground truth? If no, pick a different tool. If yes, save. Don't ask permission from the speaker.";
 
 const SAVE_WORKSPACE_KNOWLEDGE_SHAPE = {
-  title: z
-    .string()
-    .min(3)
-    .max(100)
-    .describe("Short human-readable title, 3-10 words."),
+  title: z.string().min(3).max(100).describe("Short human-readable title, 3-10 words."),
   description: z
     .string()
     .min(10)
@@ -34,12 +23,7 @@ const SAVE_WORKSPACE_KNOWLEDGE_SHAPE = {
     .describe(
       "One-to-two sentence hook describing WHEN this fact is relevant — future assistants use this to decide if it applies."
     ),
-  content: z
-    .string()
-    .min(10)
-    .describe(
-      "Markdown body of the fact — the actual note, decision, or rule."
-    ),
+  content: z.string().min(10).describe("Markdown body of the fact — the actual note, decision, or rule."),
 };
 
 /**
@@ -83,9 +67,7 @@ export class WorkspaceKnowledgeService {
 
   describeMcpServer(workspaceId: string): McpServerSpec {
     const self = this;
-    const saveWorkspaceKnowledge: McpToolDescriptor<
-      typeof SAVE_WORKSPACE_KNOWLEDGE_SHAPE
-    > = {
+    const saveWorkspaceKnowledge: McpToolDescriptor<typeof SAVE_WORKSPACE_KNOWLEDGE_SHAPE> = {
       name: "save_workspace_knowledge",
       description: SAVE_WORKSPACE_KNOWLEDGE_DESCRIPTION,
       inputShape: SAVE_WORKSPACE_KNOWLEDGE_SHAPE,
@@ -124,9 +106,7 @@ export class WorkspaceKnowledgeService {
     return createSdkMcpServer({
       name: spec.name,
       version: spec.version,
-      tools: spec.tools.map((t) =>
-        tool(t.name, t.description, t.inputShape, t.handler)
-      ),
+      tools: spec.tools.map((t) => tool(t.name, t.description, t.inputShape, t.handler)),
     });
   }
 }

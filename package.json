@@ -18,7 +18,11 @@
     "dev": "pnpm -r --parallel --stream run dev",
     "build": "pnpm -r run build",
     "typecheck": "pnpm -r run typecheck",
-    "lint": "pnpm -r run lint"
+    "lint": "pnpm -r run lint",
+    "lint:api": "pnpm --filter @withvibe/api lint",
+    "lint:web": "pnpm --filter @withvibe/web lint",
+    "format:check": "prettier --check \"apps/api/src/**/*.ts\" \"docs/**/*.md\"",
+    "check:api": "pnpm --filter @withvibe/api run \"/^check:.*/\""
   },
   "engines": {
     "node": ">=20",
@@ -34,5 +38,8 @@
       "sharp",
       "unrs-resolver"
     ]
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
   }
 }

@@ -28,20 +28,17 @@ export const MODEL_OPTIONS: {
   {
     id: "auto",
     label: "Auto",
-    description:
-      "A cheap classifier picks Opus / Sonnet / Haiku per turn based on task complexity.",
+    description: "A cheap classifier picks Opus / Sonnet / Haiku per turn based on task complexity.",
   },
   {
     id: "claude-sonnet-5",
     label: "Sonnet 5",
-    description:
-      "Balanced default — near-Opus quality on coding and agentic work at Sonnet cost.",
+    description: "Balanced default — near-Opus quality on coding and agentic work at Sonnet cost.",
   },
   {
     id: "claude-opus-5",
     label: "Opus 5",
-    description:
-      "Highest quality for complex agentic coding and long-horizon work. Slower and ~2x Sonnet cost.",
+    description: "Highest quality for complex agentic coding and long-horizon work. Slower and ~2x Sonnet cost.",
   },
   {
     id: "claude-fable-5",
@@ -71,9 +68,7 @@ export const MODEL_OPTIONS: {
   },
 ];
 
-const VALID_CHOICES = new Set<ModelChoice>(
-  MODEL_OPTIONS.map((o) => o.id)
-);
+const VALID_CHOICES = new Set<ModelChoice>(MODEL_OPTIONS.map((o) => o.id));
 
 export function isModelChoice(v: unknown): v is ModelChoice {
   return typeof v === "string" && VALID_CHOICES.has(v as ModelChoice);

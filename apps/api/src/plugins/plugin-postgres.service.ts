@@ -1,8 +1,4 @@
-import {
-  Injectable,
-  Logger,
-  OnApplicationBootstrap,
-} from "@nestjs/common";
+import { Injectable, Logger, OnApplicationBootstrap } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import * as crypto from "node:crypto";
 import { Client as PgClient } from "pg";
@@ -48,13 +44,13 @@ export class PluginPostgresService implements OnApplicationBootstrap {
   constructor(config: ConfigService) {
     const url = config.get<string>("DATABASE_URL");
     if (!url) {
-      throw new Error(
-        "DATABASE_URL is not set — required for PluginPostgresService"
-      );
+      throw new Error("DATABASE_URL is not set — required for PluginPostgresService");
     }
     const parsed = new URL(url);
-    this.host = parsed.hostname;
-    this.port = parsed.port ? Number(parsed.port) : 5432;
+    // Match node-postgres/Prisma URL semantics, including an explicitly
+    // selected Unix socket. Ignoring this could target a different server.
+    this.host = parsed.searchParams.get("host") || parsed.hostname;
+    this.port = Number(parsed.searchParams.get("port") || parsed.port || 5432);
     this.adminUser = decodeURIComponent(parsed.username);
     this.adminPassword = decodeURIComponent(parsed.password);
     this.mainDb = parsed.pathname.replace(/^\//, "") || "withvibe";
@@ -64,13 +60,8 @@ export class PluginPostgresService implements OnApplicationBootstrap {
     const overrideHost = config.get<string>("WITHVIBE_PLUGIN_DB_HOST");
     const overridePort = config.get<string>("WITHVIBE_PLUGIN_DB_PORT");
     this.pluginContainerHost =
-      overrideHost ||
-      (this.host === "localhost" || this.host === "127.0.0.1"
-        ? "host.docker.internal"
-        : this.host);
-    this.pluginContainerPort = overridePort
-      ? Number(overridePort)
-      : this.port;
+      overrideHost || (this.host === "localhost" || this.host === "127.0.0.1" ? "host.docker.internal" : this.host);
+    this.pluginContainerPort = overridePort ? Number(overridePort) : this.port;
 
     // AES-256-GCM key derived from INTERNAL_JWT_SECRET. Sharing the same
     // secret source as session JWTs is fine: leaking either is equally bad
@@ -78,14 +69,9 @@ export class PluginPostgresService implements OnApplicationBootstrap {
     // surface.
     const internalSecret = config.get<string>("INTERNAL_JWT_SECRET");
     if (!internalSecret) {
-      throw new Error(
-        "INTERNAL_JWT_SECRET is not set — required for plugin credential encryption"
-      );
+      throw new Error("INTERNAL_JWT_SECRET is not set — required for plugin credential encryption");
     }
-    this.encryptionKey = crypto
-      .createHash("sha256")
-      .update(`${internalSecret}|plugin-storage-v1`)
-      .digest();
+    this.encryptionKey = crypto.createHash("sha256").update(`${internalSecret}|plugin-storage-v1`).digest();
   }
 
   async onApplicationBootstrap(): Promise<void> {
@@ -120,45 +106,28 @@ export class PluginPostgresService implements OnApplicationBootstrap {
     const escapedPassword = password.replace(/'/g, "''");
 
     await this.withAdminClient(PLUGIN_DB_NAME, async (client) => {
-      const { rows } = await client.query(
-        "SELECT 1 FROM pg_roles WHERE rolname = $1",
-        [role]
-      );
+      const { rows } = await client.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [role]);
       if (rows.length === 0) {
         await client.query(
           `CREATE ROLE ${qIdent(role)} LOGIN PASSWORD '${escapedPassword}' ` +
             `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT 10`
         );
       } else {
-        await client.query(
-          `ALTER ROLE ${qIdent(role)} WITH LOGIN PASSWORD '${escapedPassword}'`
-        );
+        await client.query(`ALTER ROLE ${qIdent(role)} WITH LOGIN PASSWORD '${escapedPassword}'`);
       }
 
       // Defensive: ensure no CONNECT inherited via per-role grant on the
       // main DB. (PUBLIC revoke happens in lockDownMainDatabase.)
-      await client.query(
-        `REVOKE CONNECT ON DATABASE ${qIdent(this.mainDb)} FROM ${qIdent(role)}`
-      );
-      await client.query(
-        `GRANT CONNECT ON DATABASE ${qIdent(PLUGIN_DB_NAME)} TO ${qIdent(role)}`
-      );
+      await client.query(`REVOKE CONNECT ON DATABASE ${qIdent(this.mainDb)} FROM ${qIdent(role)}`);
+      await client.query(`GRANT CONNECT ON DATABASE ${qIdent(PLUGIN_DB_NAME)} TO ${qIdent(role)}`);
 
-      await client.query(
-        `CREATE SCHEMA IF NOT EXISTS ${qIdent(schema)} AUTHORIZATION ${qIdent(role)}`
-      );
+      await client.query(`CREATE SCHEMA IF NOT EXISTS ${qIdent(schema)} AUTHORIZATION ${qIdent(role)}`);
       // Belt + suspenders: no access to the public schema in this DB.
-      await client.query(
-        `REVOKE ALL ON SCHEMA public FROM ${qIdent(role)}`
-      );
+      await client.query(`REVOKE ALL ON SCHEMA public FROM ${qIdent(role)}`);
       // Lock search_path so the plugin can only see its own schema.
-      await client.query(
-        `ALTER ROLE ${qIdent(role)} SET search_path TO ${qIdent(schema)}`
-      );
+      await client.query(`ALTER ROLE ${qIdent(role)} SET search_path TO ${qIdent(schema)}`);
       // Resource caps to limit blast radius of a runaway plugin.
-      await client.query(
-        `ALTER ROLE ${qIdent(role)} SET statement_timeout = '60s'`
-      );
+      await client.query(`ALTER ROLE ${qIdent(role)} SET statement_timeout = '60s'`);
     });
 
     this.logger.log(`Provisioned plugin storage: role=${role} schema=${schema}`);
@@ -174,24 +143,14 @@ export class PluginPostgresService implements OnApplicationBootstrap {
     await this.withAdminClient(PLUGIN_DB_NAME, async (client) => {
       await client
         .query(`DROP SCHEMA IF EXISTS ${qIdent(schema)} CASCADE`)
-        .catch((err) =>
-          this.logger.warn(`DROP SCHEMA ${schema} failed: ${err.message}`)
-        );
+        .catch((err) => this.logger.warn(`DROP SCHEMA ${schema} failed: ${err.message}`));
       // Reassign any leftover objects (e.g. ones the role created outside
       // its schema by accident) before dropping the role itself.
-      await client
-        .query(
-          `REASSIGN OWNED BY ${qIdent(role)} TO ${qIdent(this.adminUser)}`
-        )
-        .catch(() => {});
-      await client
-        .query(`DROP OWNED BY ${qIdent(role)} CASCADE`)
-        .catch(() => {});
+      await client.query(`REASSIGN OWNED BY ${qIdent(role)} TO ${qIdent(this.adminUser)}`).catch(() => {});
+      await client.query(`DROP OWNED BY ${qIdent(role)} CASCADE`).catch(() => {});
       await client
         .query(`DROP ROLE IF EXISTS ${qIdent(role)}`)
-        .catch((err) =>
-          this.logger.warn(`DROP ROLE ${role} failed: ${err.message}`)
-        );
+        .catch((err) => this.logger.warn(`DROP ROLE ${role} failed: ${err.message}`));
     });
     this.logger.log(`Dropped plugin storage: role=${role} schema=${schema}`);
   }
@@ -204,15 +163,8 @@ export class PluginPostgresService implements OnApplicationBootstrap {
 
   encrypt(plaintext: string): string {
     const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv(
-      "aes-256-gcm",
-      this.encryptionKey,
-      iv
-    );
-    const encrypted = Buffer.concat([
-      cipher.update(plaintext, "utf8"),
-      cipher.final(),
-    ]);
+    const cipher = crypto.createCipheriv("aes-256-gcm", this.encryptionKey, iv);
+    const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
     const tag = cipher.getAuthTag();
     return Buffer.concat([iv, tag, encrypted]).toString("base64");
   }
@@ -222,15 +174,9 @@ export class PluginPostgresService implements OnApplicationBootstrap {
     const iv = buf.subarray(0, 12);
     const tag = buf.subarray(12, 28);
     const data = buf.subarray(28);
-    const decipher = crypto.createDecipheriv(
-      "aes-256-gcm",
-      this.encryptionKey,
-      iv
-    );
+    const decipher = crypto.createDecipheriv("aes-256-gcm", this.encryptionKey, iv);
     decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(data), decipher.final()]).toString(
-      "utf8"
-    );
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
   }
 
   // ── internals ──────────────────────────────────────────────────────────
@@ -240,10 +186,7 @@ export class PluginPostgresService implements OnApplicationBootstrap {
     // CREATE DATABASE — CREATE DATABASE can't run inside a transaction
     // or while connected to the target.
     await this.withAdminClient("postgres", async (client) => {
-      const { rows } = await client.query(
-        "SELECT 1 FROM pg_database WHERE datname = $1",
-        [PLUGIN_DB_NAME]
-      );
+      const { rows } = await client.query("SELECT 1 FROM pg_database WHERE datname = $1", [PLUGIN_DB_NAME]);
       if (rows.length === 0) {
         await client.query(`CREATE DATABASE ${qIdent(PLUGIN_DB_NAME)}`);
         this.logger.log(`Created plugin database "${PLUGIN_DB_NAME}"`);
@@ -272,22 +215,13 @@ export class PluginPostgresService implements OnApplicationBootstrap {
         );
         return;
       }
-      await client.query(
-        `REVOKE CONNECT ON DATABASE ${qIdent(this.mainDb)} FROM PUBLIC`
-      );
-      await client.query(
-        `GRANT CONNECT ON DATABASE ${qIdent(this.mainDb)} TO ${qIdent(this.adminUser)}`
-      );
-      this.logger.log(
-        `Locked CONNECT on database "${this.mainDb}" to ${this.adminUser} only`
-      );
+      await client.query(`REVOKE CONNECT ON DATABASE ${qIdent(this.mainDb)} FROM PUBLIC`);
+      await client.query(`GRANT CONNECT ON DATABASE ${qIdent(this.mainDb)} TO ${qIdent(this.adminUser)}`);
+      this.logger.log(`Locked CONNECT on database "${this.mainDb}" to ${this.adminUser} only`);
     });
   }
 
-  private async withAdminClient<T>(
-    database: string,
-    fn: (client: PgClient) => Promise<T>
-  ): Promise<T> {
+  private async withAdminClient<T>(database: string, fn: (client: PgClient) => Promise<T>): Promise<T> {
     const client = new PgClient({
       host: this.host,
       port: this.port,

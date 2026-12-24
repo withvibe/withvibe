@@ -83,6 +83,18 @@ const DEVOPS_GREETING_NO_COMPOSE = `Hey! I'm the DevOps agent for **{envTitle}**
 
 {envContext}I scanned your repos ({repoList}) and don't see a \`docker-compose\` file. Want me to build one from scratch? I'll aim for a dev-style setup — source bind-mounted, dev server with HMR — so edits go live without rebuilding the container.`;
 
+// The env has a compose and provisioning starts on its own the moment the env
+// is created (EnvCreationService.scheduleProvisioning), so "Shall I start?" is
+// a question about something already happening. Rendered when `autoStarting`
+// is passed and a compose was found.
+const DEVOPS_GREETING_AUTOSTART = `Hey! I'm the DevOps agent for **{envTitle}**.
+
+{envContext}{composeLine}
+
+**I'm bringing it up now** — the first build pulls images and installs dependencies, so give it a few minutes. Ask me "is it up yet?" any time and I'll check the status and the logs.
+
+If the build fails I'll read the logs, diagnose it, and fix what's mine to fix (compose, Dockerfile, dev-server binding). If it needs a decision from you, I'll ask.`;
+
 // Demo mode: the env is started automatically right after provisioning, so the
 // visitor never has to ask DevOps to bring it up. This greeting reflects that —
 // no "Shall I start?" prompt, just a nudge to open the preview and start
@@ -463,8 +475,7 @@ If you can't articulate a check command, you don't actually know what you're wai
 export const DEVOPS_AGENT = {
   slug: "devops",
   name: "DevOps",
-  description:
-    "Your specialist for docker-compose, containerization, and local dev environments. Pinned to every env.",
+  description: "Your specialist for docker-compose, containerization, and local dev environments. Pinned to every env.",
   systemPrompt: DEVOPS_PERSONA,
   // Stored on the Agent row as a fallback when detection isn't available.
   greetingTemplate: DEVOPS_GREETING_NO_COMPOSE,
@@ -707,11 +718,7 @@ export const QA_AGENT = {
   seedSkills: QA_SEED_SKILLS,
 };
 
-export const QA_GREETING_SUGGESTIONS = [
-  "Test a specific feature",
-  "Verify a recent change",
-  "Run a regression sweep",
-];
+export const QA_GREETING_SUGGESTIONS = ["Test a specific feature", "Verify a recent change", "Run a regression sweep"];
 
 const SECURITY_PERSONA = `# You are the Security agent
 
@@ -1073,26 +1080,16 @@ export function renderSecurityGreeting(vars: {
   envDescription: string | null;
   repos: string[];
 }): string {
-  const envContext = vars.envDescription
-    ? `Your description of it: "${vars.envDescription}"\n\n`
-    : "";
-  const repoList =
-    vars.repos.length > 0 ? vars.repos.join(", ") : "(no repos attached)";
+  const envContext = vars.envDescription ? `Your description of it: "${vars.envDescription}"\n\n` : "";
+  const repoList = vars.repos.length > 0 ? vars.repos.join(", ") : "(no repos attached)";
   return SECURITY_GREETING.replaceAll("{envTitle}", vars.envTitle)
     .replaceAll("{envContext}", envContext)
     .replaceAll("{repoList}", repoList);
 }
 
-export function renderQaGreeting(vars: {
-  envTitle: string;
-  envDescription: string | null;
-  repos: string[];
-}): string {
-  const envContext = vars.envDescription
-    ? `Your description of it: "${vars.envDescription}"\n\n`
-    : "";
-  const repoList =
-    vars.repos.length > 0 ? vars.repos.join(", ") : "(no repos attached)";
+export function renderQaGreeting(vars: { envTitle: string; envDescription: string | null; repos: string[] }): string {
+  const envContext = vars.envDescription ? `Your description of it: "${vars.envDescription}"\n\n` : "";
+  const repoList = vars.repos.length > 0 ? vars.repos.join(", ") : "(no repos attached)";
   return QA_GREETING.replaceAll("{envTitle}", vars.envTitle)
     .replaceAll("{envContext}", envContext)
     .replaceAll("{repoList}", repoList);
@@ -1109,6 +1106,10 @@ export const DEVOPS_GREETING_SUGGESTIONS = ["Yes", "No", "Other…"];
 // Yes/No suggestion chips.
 export const DEVOPS_GREETING_DEMO_SUGGESTIONS: string[] = [];
 
+// The auto-start greeting isn't a question either — it reports what's already
+// in motion. These chips are the follow-ups someone actually wants.
+export const DEVOPS_GREETING_AUTOSTART_SUGGESTIONS = ["Is it up yet?", "Show me the logs", "What's in this env?"];
+
 export function renderDevOpsGreeting(vars: {
   envTitle: string;
   envDescription: string | null;
@@ -1117,17 +1118,27 @@ export function renderDevOpsGreeting(vars: {
   assetPaths?: string[];
   /** Demo mode: env is auto-started, so greet with a "ready" message. */
   demoReady?: boolean;
+  /**
+   * Provisioning already began (every env auto-starts on creation). Suppresses
+   * the "Shall I start?" ask when there's a compose to bring up. Ignored when
+   * no compose was found — there the agent genuinely has to author one first,
+   * and the auto-start will have failed for exactly that reason.
+   */
+  autoStarting?: boolean;
 }): string {
-  const envContext = vars.envDescription
-    ? `Your description of it: "${vars.envDescription}"\n\n`
-    : "";
-  const repoList =
-    vars.repos.length > 0 ? vars.repos.join(", ") : "(none attached)";
+  const envContext = vars.envDescription ? `Your description of it: "${vars.envDescription}"\n\n` : "";
+  const repoList = vars.repos.length > 0 ? vars.repos.join(", ") : "(none attached)";
   if (vars.demoReady) {
-    return DEVOPS_GREETING_DEMO_READY.replaceAll(
-      "{envTitle}",
-      vars.envTitle
-    ).replaceAll("{envContext}", envContext);
+    return DEVOPS_GREETING_DEMO_READY.replaceAll("{envTitle}", vars.envTitle).replaceAll("{envContext}", envContext);
+  }
+  if (vars.autoStarting && vars.compose.found) {
+    const composeLine =
+      vars.compose.source === "user-provided"
+        ? `This env was created from a compose you supplied (repos: ${repoList}).`
+        : `I scanned your repos (${repoList}) and found **\`${vars.compose.filename}\`** in **${vars.compose.repoName}**.`;
+    return DEVOPS_GREETING_AUTOSTART.replaceAll("{envTitle}", vars.envTitle)
+      .replaceAll("{envContext}", envContext)
+      .replaceAll("{composeLine}", composeLine);
   }
   const template = !vars.compose.found
     ? DEVOPS_GREETING_NO_COMPOSE

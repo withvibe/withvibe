@@ -2,20 +2,21 @@ import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createServer, type IncomingMessage, type Server } from "http";
 import type { Duplex } from "stream";
-import { execFile } from "child_process";
-import { promisify } from "util";
 import * as jwt from "jsonwebtoken";
 import { WebSocketServer, WebSocket } from "ws";
-import * as pty from "node-pty";
 import { PrismaService } from "../prisma/prisma.service";
-import { DockerService } from "../docker/docker.service";
+import { EnvComputeService } from "../compute/env-compute.service";
+import type { ShellSession } from "../compute/env-compute-driver";
 import type { BridgeJwtPayload } from "../auth/jwt.strategy";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 
-const exec = promisify(execFile);
+/** Min gap between env activity touches while a shell session is open. */
+const ACTIVITY_TOUCH_INTERVAL_MS = 60_000;
 
 /**
- * WebSocket terminal — browser xterm.js ↔ this handler ↔ `docker exec sh`.
+ * WebSocket terminal — browser xterm.js ↔ this handler ↔ a shell inside one
+ * of the env's containers, opened through the env's compute driver
+ * (`docker exec` locally; ECS ExecuteCommand on Fargate).
  *
  * URL: `ws://<api-host>/api/terminal/<envId>/<containerNameOrId>?token=<jwt>`
  * Auth: the same INTERNAL_JWT_SECRET used for HTTP requests. The browser
@@ -31,7 +32,7 @@ export class TerminalService {
     @InjectPinoLogger(TerminalService.name)
     private readonly logger: PinoLogger,
     private readonly prisma: PrismaService,
-    private readonly docker: DockerService,
+    private readonly compute: EnvComputeService,
     private readonly config: ConfigService
   ) {}
 
@@ -55,11 +56,7 @@ export class TerminalService {
     });
   }
 
-  private async handleUpgrade(
-    req: IncomingMessage,
-    socket: Duplex,
-    head: Buffer
-  ): Promise<void> {
+  private async handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
     const tag = `[terminal-ws] ${req.url}`;
 
     // Expected: /api/terminal/<envId>/<container>[?token=...]
@@ -114,83 +111,50 @@ export class TerminalService {
       return;
     }
 
-    // Container must belong to the env's compose project.
-    const project = this.docker.composeProjectName(envId);
-    const targetId = await this.resolveContainer(project, containerKey);
-    if (!targetId) {
+    // The driver resolves the container within this env only, so a shell can
+    // never be opened into another env's container.
+    const driver = await this.compute.driverFor(envId);
+    const shell = await driver.openShell(envId, containerKey, {
+      cols: 80,
+      rows: 24,
+    });
+    if (!shell) {
       this.reject(socket, 404, "Container not running in this environment");
       return;
     }
 
-    this.logger.info(
-      `${tag} — opening shell in ${targetId.slice(0, 12)} for user ${userId}`
-    );
-    this.wss.handleUpgrade(req, socket, head, (ws) => {
-      this.openShell(ws, targetId);
-    });
+    this.logger.info(`${tag} — opening shell in ${containerKey} for user ${userId}`);
+    try {
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.bridge(ws, shell, envId);
+      });
+    } catch (err) {
+      // Upgrade failed after the shell was already opened — don't leak it.
+      try {
+        shell.kill();
+      } catch {}
+      throw err;
+    }
   }
 
   private reject(socket: Duplex, code: number, reason: string) {
     try {
-      socket.write(
-        `HTTP/1.1 ${code} ${reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`
-      );
+      socket.write(`HTTP/1.1 ${code} ${reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
       socket.destroy();
     } catch {}
   }
 
-  private async resolveContainer(
-    project: string,
-    key: string
-  ): Promise<string | null> {
-    try {
-      const { stdout } = await exec(
-        "docker",
-        [
-          "ps",
-          "--filter",
-          `label=com.docker.compose.project=${project}`,
-          "--format",
-          "{{.ID}}\t{{.Names}}",
-        ],
-        { timeout: 10_000 }
-      );
-      const candidates = stdout
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((line) => {
-          const [id, name] = line.split("\t");
-          return { id, name };
-        });
-      const match = candidates.find(
-        (c) => c.id === key || c.id.startsWith(key) || c.name === key
-      );
-      return match ? match.id : null;
-    } catch {
-      return null;
-    }
-  }
-
-  private openShell(ws: WebSocket, containerId: string): void {
-    const shell = pty.spawn(
-      "docker",
-      [
-        "exec",
-        "-it",
-        containerId,
-        "sh",
-        "-c",
-        "command -v bash >/dev/null && exec bash -l || exec sh -l",
-      ],
-      {
-        name: "xterm-256color",
-        cols: 80,
-        rows: 24,
-        cwd: process.cwd(),
-        env: process.env as { [key: string]: string },
-      }
-    );
+  private bridge(ws: WebSocket, shell: ShellSession, envId: string): void {
+    // Someone typing in a shell is using the env, even if the chat is idle.
+    // Throttled so a key-by-key stream doesn't hammer the DB.
+    let lastTouch = 0;
+    const touch = () => {
+      const now = Date.now();
+      if (now - lastTouch < ACTIVITY_TOUCH_INTERVAL_MS) return;
+      lastTouch = now;
+      void this.compute.touchActivity(envId);
+    };
+    touch();
 
     shell.onData((data) => {
       try {
@@ -200,9 +164,7 @@ export class TerminalService {
 
     shell.onExit(({ exitCode, signal }) => {
       try {
-        ws.send(
-          `\r\n[shell exited code=${exitCode} signal=${signal ?? "-"}]\r\n`
-        );
+        ws.send(`\r\n[shell exited code=${exitCode} signal=${signal ?? "-"}]\r\n`);
       } catch {}
       try {
         ws.close();
@@ -210,6 +172,7 @@ export class TerminalService {
     });
 
     ws.on("message", (data: Buffer, isBinary: boolean) => {
+      touch();
       if (isBinary) {
         shell.write(data.toString("utf-8"));
         return;

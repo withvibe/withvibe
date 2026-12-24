@@ -1,8 +1,4 @@
-import {
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from "@nestjs/common";
+import { ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import { InjectPinoLogger, PinoLogger } from "nestjs-pino";
 import type { IncomingHttpHeaders } from "node:http";
 import { PrismaService } from "../prisma/prisma.service";
@@ -50,20 +46,12 @@ export class PluginMcpBridgeService {
     const plugin = await this.prisma.client.pluginDefinition.findUnique({
       where: { id: args.pluginId },
     });
-    if (
-      !plugin ||
-      !plugin.enabled ||
-      plugin.workspaceId !== args.ctx.workspaceId
-    ) {
-      throw new NotFoundException(
-        `Plugin ${args.pluginId} not installed or disabled`
-      );
+    if (!plugin || !plugin.enabled || plugin.workspaceId !== args.ctx.workspaceId) {
+      throw new NotFoundException(`Plugin ${args.pluginId} not installed or disabled`);
     }
     const manifest = this.plugins.parseManifest(plugin.manifest);
     if (!manifest.mcp.enabled) {
-      throw new NotFoundException(
-        `Plugin ${args.pluginId} does not expose an MCP server`
-      );
+      throw new NotFoundException(`Plugin ${args.pluginId} does not expose an MCP server`);
     }
 
     // Resolve the scope identity from chat context.
@@ -72,17 +60,11 @@ export class PluginMcpBridgeService {
     switch (manifest.scope) {
       case "env":
         scopeIdSegment = args.ctx.envId;
-        accessOk = await this.isWorkspaceMember(
-          args.ctx.workspaceId,
-          args.ctx.userId
-        );
+        accessOk = await this.isWorkspaceMember(args.ctx.workspaceId, args.ctx.userId);
         break;
       case "workspace":
         scopeIdSegment = args.ctx.workspaceId;
-        accessOk = await this.isWorkspaceMember(
-          args.ctx.workspaceId,
-          args.ctx.userId
-        );
+        accessOk = await this.isWorkspaceMember(args.ctx.workspaceId, args.ctx.userId);
         break;
       case "global":
         scopeIdSegment = "_";
@@ -93,32 +75,20 @@ export class PluginMcpBridgeService {
       throw new ForbiddenException("Not a workspace member");
     }
 
-    let target = await this.plugins.getProxyTarget(
-      args.pluginId,
-      manifest.scope,
-      scopeIdSegment
-    );
+    let target = await this.plugins.getProxyTarget(args.pluginId, manifest.scope, scopeIdSegment);
     if (!target) {
       // Lazy boot: tools are advertised even when the container isn't up
       // yet, and the FIRST tool call pays the spawn cost here (instead of
       // every chat turn paying it up front, or the user having to open the
       // plugin panel once). start() de-dupes concurrent callers and sweeps
       // orphans, so a burst of tool calls results in exactly one container.
-      this.logger.info(
-        `Plugin ${args.pluginId} not running for scope ${scopeIdSegment} — auto-starting`
-      );
-      const started = await this.plugins
-        .start(args.ctx.envId, args.pluginId, args.ctx.workspaceId)
-        .catch((err) => ({
-          ok: false as const,
-          error: err instanceof Error ? err.message : String(err),
-        }));
+      this.logger.info(`Plugin ${args.pluginId} not running for scope ${scopeIdSegment} — auto-starting`);
+      const started = await this.plugins.start(args.ctx.envId, args.pluginId, args.ctx.workspaceId).catch((err) => ({
+        ok: false as const,
+        error: err instanceof Error ? err.message : String(err),
+      }));
       if (started.ok) {
-        target = await this.plugins.getProxyTarget(
-          args.pluginId,
-          manifest.scope,
-          scopeIdSegment
-        );
+        target = await this.plugins.getProxyTarget(args.pluginId, manifest.scope, scopeIdSegment);
       }
       if (!target) {
         throw new NotFoundException(
@@ -173,24 +143,14 @@ export class PluginMcpBridgeService {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.logger.warn(
-        `Plugin MCP bridge: upstream fetch failed for ${args.pluginId} (${url}): ${msg}`
-      );
-      throw new NotFoundException(
-        `Plugin ${args.pluginId} MCP upstream unreachable: ${msg}`
-      );
+      this.logger.warn(`Plugin MCP bridge: upstream fetch failed for ${args.pluginId} (${url}): ${msg}`);
+      throw new NotFoundException(`Plugin ${args.pluginId} MCP upstream unreachable: ${msg}`);
     }
 
     const responseHeaders: Record<string, string | string[]> = {};
     res.headers.forEach((value, key) => {
       const lk = key.toLowerCase();
-      if (
-        lk === "connection" ||
-        lk === "keep-alive" ||
-        lk === "te" ||
-        lk === "upgrade" ||
-        lk === "transfer-encoding"
-      ) {
+      if (lk === "connection" || lk === "keep-alive" || lk === "te" || lk === "upgrade" || lk === "transfer-encoding") {
         return;
       }
       responseHeaders[key] = value;
@@ -199,10 +159,7 @@ export class PluginMcpBridgeService {
     return { status: res.status, headers: responseHeaders, body };
   }
 
-  private async isWorkspaceMember(
-    workspaceId: string,
-    userId: string
-  ): Promise<boolean> {
+  private async isWorkspaceMember(workspaceId: string, userId: string): Promise<boolean> {
     const member = await this.prisma.client.workspaceMember.findUnique({
       where: { workspaceId_userId: { workspaceId, userId } },
     });
@@ -216,10 +173,7 @@ export class PluginMcpBridgeService {
    * Tool namespacing is handled by the MCP client (claude CLI prefixes
    * tools with the server name).
    */
-  async listMcpServersForContext(ctx: {
-    workspaceId: string;
-    envId: string;
-  }): Promise<
+  async listMcpServersForContext(ctx: { workspaceId: string; envId: string }): Promise<
     {
       pluginId: string;
       serverName: string;
@@ -234,9 +188,7 @@ export class PluginMcpBridgeService {
       where: { envId: ctx.envId },
       select: { pluginId: true, enabled: true },
     });
-    const prefByPluginId = new Map(
-      prefs.map((p) => [p.pluginId, p.enabled] as const)
-    );
+    const prefByPluginId = new Map(prefs.map((p) => [p.pluginId, p.enabled] as const));
     const out: {
       pluginId: string;
       serverName: string;
